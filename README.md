@@ -1,1 +1,295 @@
-# TgEspaciador
+# 🤖 Espaciador de canal de Telegram
+
+Bot que **publica en tu canal respetando un hueco mínimo entre posts** (55 min por defecto),
+con ventana nocturna, cola persistente y control total desde Telegram.
+
+> 👉 **Instalación paso a paso, a prueba de fallos: [`INSTALAR.md`](INSTALAR.md)** — un comando,
+> sin editar ficheros a mano.
+
+Tú le mandas el contenido por privado al bot y él lo va soltando poco a poco, aunque le
+mandes 20 posts de golpe. Un **álbum de fotos/vídeos cuenta como un solo post**: no se
+separa.
+
+---
+
+## 1. Las reglas del juego
+
+Cada vez que el bot publica, decide el hueco del siguiente post:
+
+| Situación | Qué hace |
+|---|---|
+| Han pasado **más** minutos que el hueco desde el último post | Publica en el siguiente ciclo (≤10 s) |
+| No han pasado suficientes minutos | Espera lo que falte y publica justo al cumplirse |
+| La cola está vacía | No hace nada; el contador no "corre" (si te pasas 3 h sin publicar, el siguiente sale al instante) |
+| Está en ventana nocturna (p. ej. 23:00–09:00) | Retiene todo; al reanudar publica respetando el hueco |
+| Está pausado (`/pausar`) | Retiene todo hasta `/reanudar` |
+| Publicas tú a mano en el canal | Le mandas `/hecho` y reinicia el contador |
+
+El **suelo duro es el mínimo** (`interval_min`, 55 min): el hueco nunca es menor. Con jitter
+activo se elige un valor aleatorio entre el mínimo y el máximo (55–70) para que el canal no
+parezca un metrónomo.
+
+Ejemplo con 55–70 min y ventana 23:00–09:00:
+
+```
+12:04  ✅ publica el post #1        → hueco elegido: 61 min
+13:05  ✅ publica el post #2        → hueco elegido: 55 min
+14:00  ✅ publica el post #3        → hueco elegido: 70 min
+15:10  ✅ publica el post #4        → hueco elegido: 68 min
+...    quedan 12 en cola
+23:00  🌙 ventana nocturna: se para todo
+09:00  ▶️ reanuda: si ya se cumplió el hueco, publica de inmediato
+```
+
+---
+
+## 2. Instalación
+
+**Guía completa y a prueba de fallos: [`INSTALAR.md`](INSTALAR.md).** Lo esencial:
+
+| Situación | Comando |
+|---|---|
+| Tengo el proyecto en mi PC y SSH al servidor | `bash deploy/deploy.sh root@TU_IP` |
+| Solo FileZilla / panel del proveedor | subir `tg-espaciador.zip`, `unzip`, `sudo bash deploy/install.sh` |
+| Ya tengo la carpeta en el servidor | `sudo bash deploy/install.sh` |
+| Probar en mi propio ordenador | `bash deploy/deploy.sh --local` |
+| Docker | `cp .env.example .env` + `docker compose up -d --build` |
+
+El instalador (`deploy/install.sh`):
+
+1. instala lo que falte (Python, venv, tzdata…);
+2. crea el usuario de servicio `tgbot` y copia el código a `/opt/tg-espaciador`;
+3. **te pregunta** el token, tu ID y el canal, y **verifica el token contra Telegram**;
+4. crea el servicio systemd, arranca el bot y ejecuta el diagnóstico.
+
+No hace falta editar ningún fichero a mano y se puede repetir cuantas veces quieras: no borra
+la cola ni el `.env`. Opciones: `--token`, `--admins`, `--channel`, `--yes`, `--dir`, `--no-start`,
+`--skip-verify`, `--uninstall`, `--help`.
+
+Diagnóstico en cualquier momento:
+
+```bash
+cd /opt/tg-espaciador && sudo -u tgbot .venv/bin/python bot.py --doctor
+sudo -u tgbot .venv/bin/python bot.py --doctor --post-test   # además publica y borra una prueba real
+```
+
+Comprueba entorno, dependencias, `.env`, base de datos, token, canal, permisos del bot y estado
+del servicio, y por cada ❌ te dice qué hacer.
+
+> ⚠️ `requirements.txt` instala `python-telegram-bot[job-queue]`. **Ese extra es necesario**: sin
+> él no existe el planificador interno y el bot no publica nada.
+
+## 3. Configuración (`.env`)
+
+Solo se lee al arrancar. Todo lo demás se cambia en caliente por comandos y se guarda en SQLite.
+
+| Variable | Por defecto | Qué es |
+|---|---|---|
+| `BOT_TOKEN` | — | Token de BotFather (**obligatorio**) |
+| `ADMIN_IDS` | vacío | IDs que pueden usar el bot, separados por comas. **Sin esto nadie puede usarlo** |
+| `CHANNEL_ID` | vacío | `@canal` o `-100…`. También se puede fijar con `/canal` |
+| `DB_PATH` | `data/espaciador.db` | SQLite con la cola y los ajustes |
+| `INTERVAL_MIN` | `55` | Hueco mínimo, en minutos |
+| `JITTER_MAX` | `70` | Máximo del hueco aleatorio (`= INTERVAL_MIN` → fijo) |
+| `NIGHT_ENABLED` | `1` | Ventana de silencio sí/no |
+| `NIGHT_START` / `NIGHT_END` | `23:00` / `09:00` | Ventana de silencio |
+| `TZ_NAME` | `Europe/Madrid` | Zona horaria de la ventana nocturna |
+| `TICK_SECONDS` | `10` | Cada cuánto revisa si toca publicar |
+| `ALBUM_FLUSH_SECONDS` | `2.5` | Espera para agrupar un álbum |
+| `LOG_LEVEL` | `INFO` | `DEBUG` para depurar |
+
+Los valores de `.env` solo siembran la BD **la primera vez**; luego manda la BD (comandos).
+
+---
+
+## 4. Comandos
+
+### Uso diario
+| Comando | Qué hace |
+|---|---|
+| *(cualquier mensaje)* | Se encola. Texto, fotos, vídeos, documentos, audio, stickers, álbumes… |
+| `/estado` | Canal, cola, último post, hueco elegido, próximo post, noche, pausa |
+| `/cola` | Los siguientes posts y la hora estimada de cada uno |
+| `/ver 12` · `/borrar 12` · `/subir 12` | Ver / quitar / poner el primero |
+| `/saltar` | Manda el siguiente post al final de la cola |
+| `/vaciar` | Vacía la cola pendiente |
+| `/publicar_ya` | Publica el siguiente ahora, con botón de confirmación |
+| `/cancelar_ultimo` | Borra del canal el último publicado y lo devuelve a la cola |
+| `/hecho` | "Acabo de publicar a mano": reinicia el contador |
+| `/pausar` · `/reanudar` | Parar / reanudar |
+| `/origen` | Qué hacer con el canal/usuario de origen de lo que reenvías |
+| `/stats` | Pendientes, publicados totales, últimas 24 h, última semana, descartes |
+
+### Ritmo
+| Comando | Ejemplo |
+|---|---|
+| `/intervalo <min> [max]` | `/intervalo 55 70` · `/intervalo 55` (deja el máximo) |
+| `/jitter <min> <max>` | `/jitter 55 70` |
+| `/jitter off` · `/jitter on` | Fijo en el mínimo · aleatorio mínimo+15 |
+| `/noche HH:MM-HH:MM` · `/noche off` | `/noche 23:00-09:00` |
+| `/zona <TZ>` | `/zona Europe/Madrid` |
+| `/pausar` · `/reanudar` | — |
+
+### Config
+| Comando | Qué hace |
+|---|---|
+| `/canal @micanal` | Fija el destino y **comprueba permisos** del bot en el canal |
+| `/avisos on\|off` | Aviso privado tras cada publicación (por defecto on) |
+| `/id` | Tu ID, el del chat y el canal configurado (no requiere ser admin) |
+| `/ayuda` | Recordatorio de todo |
+
+Los mensajes de confirmación de cada post encolado llevan botones **👁 Ver · ⬆️ Prioridad · 🗑 Borrar**.
+
+### Mantener el canal/usuario de origen (`/origen`)
+
+Si reenvías al bot un post de otro canal (o de un usuario), el bot **guarda de dónde viene**.
+Con `/origen` decides qué se ve en el canal al publicarlo:
+
+| Modo | Qué hace | Cuándo usarlo |
+|---|---|---|
+| `off` | Nada, como hasta ahora | No quieres atribución |
+| **`auto`** (por defecto) | Mensaje suelto → **reenvío real** (cabecera *Reenviado de…* de Telegram). Álbum → línea `🔗 Vía …` | Lo normal: mantiene el origen sin romper álbumes |
+| `reenvio` | Reenvía **siempre**, también álbumes | Quieres la cabecera de Telegram sí o sí |
+| `texto` | Siempre una línea `🔗 Vía @canal` con enlace | Quieres atribución «limpia», sin que parezca reenviado |
+
+```bash
+/origen                 # ver el modo actual
+/origen auto            # recomendado
+```
+
+Detalles que importan:
+
+- **Los mensajes que no son reenvíos nunca se ven afectados**: se publican igual que antes.
+- En modo `reenvio`, un álbum se reenvía mensaje a mensaje, y entonces **salen como mensajes
+  separados** (Telegram no permite reenviar un álbum como álbum). Por eso el modo por defecto
+  usa la línea `Vía …` en álbumes: siguen siendo un solo post con su pie de foto.
+- Si el mensaje no era un reenvío y fuerzas `reenvio`, el canal mostrará *Reenviado de <tu
+  nombre>* — es cómo funciona Telegram.
+- La atribución por texto enlaza a `t.me/canal/mensaje` cuando el canal de origen es público;
+  si es privado, solo aparece el nombre (Telegram no permite enlazar canales privados).
+- Si borras el mensaje original de tu chat con el bot, el reenvío falla y el bot **cae
+  automáticamente** a publicar el contenido con la línea `Vía …` (no se pierde el post).
+- `/ver 12` te muestra el origen detectado de cada post en cola.
+
+---
+
+## 5. Cómo funciona por dentro
+
+```
+                 Telegram (chat privado)                Telegram (canal)
+                          │                                    ▲
+   mensajes ──► handlers.py (encola)                          │
+                          │                                    │
+                          ▼                                    │
+                   SQLite: queue  ◄── publisher.py ────────────┘
+                   SQLite: settings     (tick cada 10 s)
+                          ▲
+                          │
+        comandos ──► handlers.py (cambian settings en caliente)
+```
+
+```
+tg-espaciador/
+├── bot.py                    # arranque, cableado de handlers y jobs
+├── espaciador/
+│   ├── settings.py           # .env -> Config (solo lo que no cambia en caliente)
+│   ├── db.py                 # SQLite: cola + ajustes (WAL)
+│   ├── scheduling.py         # lógica temporal pura (huecos, ventana nocturna, formato)
+│   ├── payload.py            # mensaje de Telegram <-> post guardable <-> envío
+│   ├── publisher.py          # el "tick": ¿toca publicar? publica y programa el siguiente
+│   └── handlers.py           # comandos, entrada de contenido, callbacks de botones
+├── tests/                    # 40 pruebas offline (incluye integración con API simulada)
+├── deploy/
+│   ├── tg-espaciador.service # unidad systemd endurecida
+│   └── install.sh            # instalador para Ubuntu
+└── requirements.txt
+```
+
+Detalles de diseño que conviene conocer:
+
+- **No se guardan ficheros**: los posts se almacenan como JSON con `file_id` de Telegram y el
+  texto ya renderizado en HTML. Si mañana borras el mensaje original, el post se publica igual.
+  La BD ocupa kilobytes.
+- **Un álbum = un post**: los mensajes con el mismo `media_group_id` se agrupan durante
+  ~2,5 s y se publican con `sendMediaGroup`, así que no se rompen ni ocupan varios huecos.
+- **El hueco se sortea al publicar**, no al encolar: `/estado` te dice exactamente cuál tocó y
+  cuándo es el siguiente post. Cambiar `/intervalo` recalcula el hueco pendiente.
+- **Idempotencia**: el post se marca como publicado solo cuando Telegram responde 200. Si el
+  proceso cae a mitad, no se pierde nada.
+- **Errores**: `429` → espera lo que diga Telegram; canal sin permisos → pausa de 10 min y aviso;
+  post roto → 3 intentos y se descarta avisando; red caída → reintento en 45 s.
+- Al arrancar borra cualquier webhook (polling y webhook no conviven) y te manda un mensaje de
+  "arrancado" con el resumen.
+
+### Base de datos
+
+```sql
+queue(id, created_at, payload JSON, preview, status, priority, attempts, published_at, message_ids, error)
+settings(key, value)
+```
+
+Backup: `sudo cp /opt/tg-espaciador/data/espaciador.db{,.bak}` (o `sqlite3 … ".backup"`).
+Restaurar la cola es copiar el fichero.
+
+---
+
+## 6. Pruebas
+
+No necesitan token ni red:
+
+```bash
+python3 tests/test_logic.py      # huecos, ventana nocturna, prioridades, errores
+python3 tests/test_handlers.py   # comandos y botones con objetos falsos
+python3 tests/test_e2e.py        # app real + API de Telegram simulada en localhost
+bash tests/run_all.sh            # las tres
+```
+
+`test_e2e.py` levanta un servidor HTTP que imita la Bot API y mete `Update` reales en la
+aplicación: comprueba el encolado, el álbum como media group, que no publica antes de tiempo,
+`/publicar_ya` con callback y la ventana nocturna.
+
+---
+
+## 7. Problemas típicos
+
+| Síntoma | Causa / solución |
+|---|---|
+| `Conflict: terminated by other getUpdates request` | Hay otra instancia corriendo (o un webhook). `sudo systemctl stop`, mata duplicados, `pkill -f bot.py`. El bot ya borra el webhook al arrancar |
+| `No JobQueue set up` / no publica nunca | Falta el extra: `pip install "python-telegram-bot[job-queue]"` |
+| "No estás autorizado" | Tu ID no está en `ADMIN_IDS`. Manda `/id` y añádelo, luego `systemctl restart` |
+| Avisos de "Telegram rechaza el canal" | El bot no es admin, o es admin sin *Publicar mensajes*, o lo han echado del canal |
+| `/cancelar_ultimo` no borra | Falta el permiso *Borrar mensajes* para el bot en el canal |
+| Publica antes de lo que quieres | Revisa `/estado`: con jitter puede tocar 55 aunque el máximo sea 70. Usa `/jitter off` o sube `/intervalo` |
+| Publica justo después de un post tuyo | El bot solo mide desde sus propios posts: manda `/hecho` al publicar a mano |
+| Nada sale de noche | Es la ventana nocturna: `/noche off` para desactivarla |
+| Cambio el `.env` y no pasa nada | Los ajustes viven en la BD. Cámbialos por comando, o borra `data/espaciador.db` para resembrar |
+
+---
+
+## 8. Ideas para ampliarlo
+
+- **Varios canales**: la BD ya está lista (añadir `channel` a `queue` y un índice por canal).
+- **Hora exacta**: campo `scheduled_at` por post y que el tick lo respete.
+- **Fusionar mensajes seguidos**: si mandas texto + foto en <5 s, unirlos en un post con pie.
+- **Editar antes de publicar**: guardar el `message_id` y usar `editMessageText` sobre el original.
+- **Borrar el original del chat privado** tras publicar, para que no se llene.
+- **Botones de reordenar** con drag&drop simulado (⬆️⬇️ por item).
+- **Vista previa**: publicar en un canal privado de pruebas antes del canal real.
+
+---
+
+## 9. Chuleta de operación
+
+```bash
+sudo systemctl status tg-espaciador        # estado
+sudo journalctl -u tg-espaciador -f        # logs en vivo
+sudo journalctl -u tg-espaciador -n 200    # últimas 200 líneas
+sudo systemctl restart tg-espaciador       # reiniciar
+sudo systemctl stop tg-espaciador          # parar
+cd /opt/tg-espaciador && sudo -u tgbot .venv/bin/python bot.py --doctor   # diagnóstico
+bash deploy/deploy.sh root@TU_IP           # actualizar desde tu PC
+sudo bash deploy/install.sh --uninstall    # quitar el servicio (conserva los datos)
+```
+
+Actualizar código: vuelve a lanzar `sudo bash deploy/install.sh` (no toca `.env` ni `data/`)
+y luego `sudo systemctl restart tg-espaciador`.

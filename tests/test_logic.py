@@ -1,0 +1,540 @@
+"""Tests offline: no hace falta token ni red.
+
+Ejecutar:  python tests/test_logic.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import tempfile
+import time
+from datetime import time as dtime
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from espaciador.db import Store  # noqa: E402
+from espaciador.payload import (  # noqa: E402
+    attribution_text,
+    origin_of,
+    payload_from_album,
+    payload_from_message,
+    preview_of,
+    publish_payload,
+    send_payload,
+    with_attribution,
+)
+from espaciador.publisher import Publisher  # noqa: E402
+from espaciador.scheduling import (  # noqa: E402
+    fmt_ts,
+    humanize_delta,
+    in_night_window,
+    night_end_ts,
+    parse_hhmm,
+    parse_range,
+    pick_gap_seconds,
+)
+
+TZ = "Europe/Madrid"
+MIN = 60.0
+
+
+# ---------------------------------------------------------------- scheduling
+def test_parse_hhmm():
+    assert parse_hhmm("23:00") == dtime(23, 0)
+    assert parse_hhmm("9:05") == dtime(9, 5)
+    assert parse_hhmm("07") == dtime(7, 0)
+    assert parse_hhmm("23") == dtime(23, 0)  # atajo: "23" == "23:00"
+    for bad in ("24:00", "23:61", "abc", "", "23:00:00"):
+        try:
+            parse_hhmm(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"debería fallar: {bad}")
+
+
+def test_parse_range():
+    assert parse_range("23:00-09:00") == (dtime(23, 0), dtime(9, 0))
+    assert parse_range("00:30 - 08:00") == (dtime(0, 30), dtime(8, 0))
+
+
+def test_gap_is_never_below_minimum():
+    for _ in range(500):
+        gap = pick_gap_seconds(55, 70)
+        assert 55 * MIN <= gap <= 70 * MIN, gap
+
+
+def test_fixed_gap_when_jitter_off():
+    for _ in range(50):
+        assert pick_gap_seconds(55, 55) == 55 * MIN
+        assert pick_gap_seconds(55, 0) == 55 * MIN  # jitter desactivado
+
+
+def _ts(y, m, d, hh, mm):
+    return __import__("datetime").datetime(y, m, d, hh, mm, tzinfo=ZoneInfo(TZ)).timestamp()
+
+
+def test_night_window_wrapping_midnight():
+    start, end = dtime(23, 0), dtime(9, 0)
+    assert in_night_window(_ts(2026, 11, 20, 23, 30), TZ, start, end) is True
+    assert in_night_window(_ts(2026, 11, 21, 3, 0), TZ, start, end) is True
+    assert in_night_window(_ts(2026, 11, 21, 8, 59), TZ, start, end) is True
+    assert in_night_window(_ts(2026, 11, 21, 9, 0), TZ, start, end) is False
+    assert in_night_window(_ts(2026, 11, 21, 15, 0), TZ, start, end) is False
+    assert in_night_window(_ts(2026, 11, 21, 22, 59), TZ, start, end) is False
+
+
+def test_night_window_same_day():
+    start, end = dtime(14, 0), dtime(16, 0)
+    assert in_night_window(_ts(2026, 11, 21, 15, 0), TZ, start, end) is True
+    assert in_night_window(_ts(2026, 11, 21, 17, 0), TZ, start, end) is False
+
+
+def test_night_window_disabled():
+    assert in_night_window(_ts(2026, 11, 21, 3, 0), TZ, dtime(0, 0), dtime(0, 0)) is False
+
+
+def test_night_end_ts():
+    start, end = dtime(23, 0), dtime(9, 0)
+    inside = _ts(2026, 11, 21, 2, 0)
+    assert night_end_ts(inside, TZ, start, end) == _ts(2026, 11, 21, 9, 0)
+    late = _ts(2026, 11, 21, 23, 45)
+    assert night_end_ts(late, TZ, start, end) == _ts(2026, 11, 22, 9, 0)
+
+
+def test_humanize():
+    assert humanize_delta(90) == "en 1 min"
+    assert humanize_delta(-3700) == "hace 1 h 1 min"
+    assert "en" in fmt_ts(time.time() + 600, TZ)
+
+
+# ---------------------------------------------------------------- payload
+def _fake_photo_message(message_id: int, chat_id: int = 1, caption: str = ""):
+    return SimpleNamespace(
+        message_id=message_id,
+        chat_id=chat_id,
+        text=None,
+        caption=caption,
+        caption_html=caption.replace("<", "&lt;"),
+        text_html=None,
+        photo=[SimpleNamespace(file_id=f"file-{message_id}")],
+        video=None,
+        animation=None,
+        document=None,
+        audio=None,
+        voice=None,
+        video_note=None,
+        sticker=None,
+    )
+
+
+def test_album_is_one_post():
+    msgs = [_fake_photo_message(i, caption="hola" if i == 1 else "") for i in (3, 1, 2)]
+    payload = payload_from_album(msgs)
+    assert payload["kind"] == "album"
+    assert len(payload["items"]) == 3
+    assert payload["items"][0]["file_id"] == "file-1"  # ordenado por message_id
+    assert payload["items"][0]["caption_html"] == "hola"
+    assert payload["message_ids"] == [1, 2, 3]
+    assert "3" in preview_of(payload)
+
+
+class FakeBot:
+    """Bot falso: registra las llamadas y simula message_id crecientes."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self._next_id = 100
+
+    def _new(self) -> int:
+        self._next_id += 1
+        return self._next_id
+
+    async def send_message(self, **kwargs):
+        self.calls.append(("send_message", kwargs))
+        return SimpleNamespace(message_id=self._new())
+
+    async def send_media_group(self, **kwargs):
+        self.calls.append(("send_media_group", kwargs))
+        return [SimpleNamespace(message_id=self._new()) for _ in kwargs["media"]]
+
+    async def send_photo(self, **kwargs):
+        self.calls.append(("send_photo", kwargs))
+        return SimpleNamespace(message_id=self._new())
+
+    async def forward_message(self, **kwargs):
+        self.calls.append(("forward_message", kwargs))
+        if getattr(self, "fail_forward", False):
+            from telegram.error import BadRequest
+
+            raise BadRequest("Message to forward not found")
+        return SimpleNamespace(message_id=self._new())
+
+    async def delete_message(self, **kwargs):
+        self.calls.append(("delete_message", kwargs))
+        return True
+
+
+# ---------------------------------------------------------------- publisher
+def _publisher(tmpdir: str) -> tuple[Store, Publisher, FakeBot]:
+    store = Store(Path(tmpdir) / "test.db")
+    bot = FakeBot()
+    pub = Publisher(store, bot, admin_ids=[])  # sin admins: no intenta avisar
+    store.set("channel", "@canal_prueba")
+    store.set_many({"interval_min": 55, "jitter_max": 70, "night_enabled": "0"})
+    return store, pub, bot
+
+
+def test_queue_empty_does_nothing():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        asyncio.run(pub.tick())
+        assert bot.calls == []
+        store.close()
+
+
+def test_publishes_when_gap_already_passed():
+    """Si hace >55 min del último post, publica en el primer tick."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        store.enqueue({"kind": "text", "text_html": "hola"}, "📝 hola")
+        store.set_many({"last_publish_at": time.time() - 3600, "next_publish_at": 0})
+        asyncio.run(pub.tick())
+        tipos = [c[0] for c in bot.calls]
+        assert "send_message" in tipos, tipos
+        assert store.count_pending() == 0
+        gap = store.get_float("next_publish_at") - store.get_float("last_publish_at")
+        assert 55 * MIN <= gap <= 70 * MIN, gap
+        store.close()
+
+
+def test_waits_when_gap_not_reached():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        now = time.time()
+        store.enqueue({"kind": "text", "text_html": "hola"}, "📝 hola")
+        store.set_many({"last_publish_at": now, "next_publish_at": now + 10 * MIN})
+        asyncio.run(pub.tick())
+        assert bot.calls == []
+        assert store.count_pending() == 1
+        store.close()
+
+
+def test_night_window_blocks_then_releases():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        now = time.time()
+        store.enqueue({"kind": "text", "text_html": "hola"}, "📝 hola")
+        store.set_many({"last_publish_at": now - 3600, "next_publish_at": 0})
+        # Ventana que cubre "ahora mismo" con seguridad
+        hora = __import__("datetime").datetime.now(ZoneInfo(TZ))
+        store.set_many(
+            {
+                "night_enabled": "1",
+                "night_start": f"{(hora.hour - 1) % 24:02d}:00",
+                "night_end": f"{(hora.hour + 1) % 24:02d}:00",
+            }
+        )
+        asyncio.run(pub.tick())
+        assert bot.calls == [], "no debería publicar en ventana nocturna"
+        # Al desactivar la ventana, publica
+        store.set("night_enabled", "0")
+        asyncio.run(pub.tick())
+        assert bot.calls and bot.calls[0][0] == "send_message"
+        store.close()
+
+
+def test_paused_blocks():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        store.enqueue({"kind": "text", "text_html": "hola"}, "📝 hola")
+        store.set_many({"paused": "1", "last_publish_at": time.time() - 7200})
+        asyncio.run(pub.tick())
+        assert bot.calls == []
+        ok, _ = asyncio.run(pub.publish_now())
+        assert ok is False
+        store.close()
+
+
+def test_force_publish_ignores_gap():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        now = time.time()
+        store.enqueue({"kind": "text", "text_html": "hola"}, "📝 hola")
+        store.set_many({"last_publish_at": now, "next_publish_at": now + 30 * MIN})
+        ok, msg = asyncio.run(pub.publish_now())
+        assert ok, msg
+        assert len(bot.calls) == 1
+        store.close()
+
+
+def test_priority_order():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        a = store.enqueue({"kind": "text", "text_html": "A"}, "A")
+        store.enqueue({"kind": "text", "text_html": "B"}, "B")
+        store.bump_priority(a)
+        assert store.next_item()["id"] == a
+        store.send_to_back(a)
+        assert store.next_item()["id"] != a
+        store.close()
+
+
+def test_album_publishes_as_media_group():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        payload = payload_from_album([_fake_photo_message(i) for i in (1, 2, 3)])
+        store.enqueue(payload, preview_of(payload))
+        store.set_many({"last_publish_at": time.time() - 7200, "next_publish_at": 0})
+        asyncio.run(pub.tick())
+        grupos = [c for c in bot.calls if c[0] == "send_media_group"]
+        assert len(grupos) == 1
+        assert len(grupos[0][1]["media"]) == 3
+        assert "send_photo" not in [c[0] for c in bot.calls]
+        store.close()
+
+
+def test_text_payload_keeps_html():
+    with tempfile.TemporaryDirectory() as tmp:
+        bot = FakeBot()
+        payload = {"kind": "text", "text_html": "hola <b>mundo</b>", "from_chat_id": 1, "message_ids": [1]}
+        asyncio.run(send_payload(bot, "@canal", payload))
+        _, kwargs = bot.calls[0]
+        assert kwargs["text"] == "hola <b>mundo</b>"
+        assert kwargs["parse_mode"] == "HTML"
+
+
+def test_error_does_not_loop_forever():
+    """Un error de canal deja cooldown y no consume la cola."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+
+        async def boom(**kwargs):
+            from telegram.error import Forbidden
+
+            raise Forbidden("chat not found")
+
+        bot.send_message = boom  # type: ignore[assignment]
+        store.enqueue({"kind": "text", "text_html": "hola"}, "📝 hola")
+        store.set_many({"last_publish_at": time.time() - 7200, "next_publish_at": 0})
+        asyncio.run(pub.tick())
+        assert store.count_pending() == 1, "el post sigue en cola"
+        assert store.get_float("retry_after_at") > time.time(), "debe haber cooldown"
+        store.close()
+
+
+def test_cancel_last_requeues():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        item_id = store.enqueue({"kind": "text", "text_html": "hola"}, "📝 hola")
+        store.set_many({"last_publish_at": time.time() - 7200, "next_publish_at": 0})
+        asyncio.run(pub.tick())
+        assert store.count_pending() == 0
+        last = store.last_published()
+        assert last is not None and json.loads(last["message_ids"])
+        store.requeue(item_id)
+        assert store.count_pending() == 1
+        store.close()
+
+
+def test_settings_roundtrip():
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Store(Path(tmp) / "s.db")
+        store.set_many({"interval_min": 60, "jitter_max": 90, "paused": "1"})
+        assert store.get_int("interval_min") == 60
+        assert store.get_int("jitter_max") == 90
+        assert store.get_bool("paused") is True
+        assert store.get("timezone") == "Europe/Madrid"  # valor por defecto
+        store.close()
+
+
+# ---------------------------------------------------------------- origen
+def _origin_channel():
+    return SimpleNamespace(
+        type="channel",
+        chat=SimpleNamespace(title="Canal Original", username="canal_original", id=-100),
+        message_id=42,
+    )
+
+
+def _fake_forward_message(message_id: int, origin, caption: str = ""):
+    msg = _fake_photo_message(message_id, caption=caption)
+    msg.forward_origin = origin
+    return msg
+
+
+def test_origin_detectado_en_reenvio():
+    origin = origin_of(_fake_forward_message(1, _origin_channel()))
+    assert origin["type"] == "channel"
+    assert origin["title"] == "Canal Original"
+    assert origin["username"] == "canal_original"
+    assert origin["message_id"] == 42
+
+
+def test_mensaje_normal_no_tiene_origen():
+    msg = _fake_photo_message(1)
+    msg.forward_origin = None
+    assert origin_of(msg) is None
+
+
+def test_atribucion_con_y_sin_usuario():
+    canal = {"type": "channel", "title": "Canal & Cía", "username": "canal_x", "message_id": 7}
+    txt = attribution_text(canal)
+    assert txt.startswith("🔗 Vía ")
+    assert 'href="https://t.me/canal_x/7"' in txt
+    assert "Canal &amp; Cía" in txt  # escapado para HTML
+
+    privado = {"type": "channel", "title": "Canal Privado", "username": None}
+    assert attribution_text(privado) == "🔗 Vía Canal Privado"
+
+    usuario = {"type": "user", "title": "Ana", "username": "ana"}
+    assert 'href="https://t.me/ana"' in attribution_text(usuario)
+
+    oculto = {"type": "hidden_user", "title": "Alguien"}
+    assert attribution_text(oculto).startswith("👤 Vía ")
+
+    assert attribution_text(None) is None
+
+
+def test_atribucion_se_mete_en_texto_y_pie():
+    txt = {"kind": "text", "text_html": "hola"}
+    nuevo = with_attribution(txt, "🔗 Vía X")
+    assert nuevo["text_html"] == "🔗 Vía X\n\nhola"
+    assert txt["text_html"] == "hola", "no debe mutar el original"
+
+    media = {"kind": "media", "items": [{"media_type": "photo", "file_id": "f", "caption_html": "pie"}]}
+    assert with_attribution(media, "🔗 Vía X")["items"][0]["caption_html"] == "🔗 Vía X\n\npie"
+
+    album = {
+        "kind": "album",
+        "items": [
+            {"media_type": "photo", "file_id": "a", "caption_html": ""},
+            {"media_type": "photo", "file_id": "b", "caption_html": ""},
+        ],
+    }
+    nuevo = with_attribution(album, "🔗 Vía X")
+    assert nuevo["items"][0]["caption_html"] == "🔗 Vía X"
+    assert nuevo["items"][1]["caption_html"] == ""
+
+
+def test_atribucion_no_rompe_limites():
+    largo = {"kind": "text", "text_html": "x" * 4090}
+    assert with_attribution(largo, "🔗 Vía X")["text_html"] == "x" * 4090  # no cabe -> se omite
+
+
+def test_payload_guarda_el_origen():
+    msg = _fake_forward_message(3, _origin_channel(), caption="hola")
+    payload = payload_from_message(msg)
+    assert payload["origin"]["title"] == "Canal Original"
+    assert "Canal Original" in preview_of(payload)
+
+
+def test_modo_reenvio_usa_forward_message():
+    bot = FakeBot()
+    payload = {
+        "kind": "text",
+        "text_html": "hola",
+        "from_chat_id": 1,
+        "message_ids": [10],
+        "origin": {"type": "channel", "title": "C", "username": "c", "message_id": 5},
+    }
+    asyncio.run(publish_payload(bot, "@canal", payload, "reenvio"))
+    assert [c[0] for c in bot.calls] == ["forward_message"]
+    assert bot.calls[0][1]["from_chat_id"] == 1 and bot.calls[0][1]["message_id"] == 10
+
+
+def test_modo_texto_publica_con_linea_de_origen():
+    bot = FakeBot()
+    payload = {
+        "kind": "text",
+        "text_html": "hola",
+        "from_chat_id": 1,
+        "message_ids": [10],
+        "origin": {"type": "channel", "title": "C", "username": "c", "message_id": 5},
+    }
+    asyncio.run(publish_payload(bot, "@canal", payload, "texto"))
+    assert [c[0] for c in bot.calls] == ["send_message"]
+    assert "Vía" in bot.calls[0][1]["text"] and "hola" in bot.calls[0][1]["text"]
+
+
+def test_modo_auto_album_usa_atribucion_no_forward():
+    bot = FakeBot()
+    payload = payload_from_album([_fake_photo_message(1, caption="a"), _fake_photo_message(2)])
+    payload["origin"] = {"type": "channel", "title": "Canal Original", "username": "canal_original", "message_id": 9}
+    asyncio.run(publish_payload(bot, "@canal", payload, "auto"))
+    assert [c[0] for c in bot.calls] == ["send_media_group"], "el álbum debe seguir siendo álbum"
+    primera = bot.calls[0][1]["media"][0]
+    assert "Vía" in (primera.caption or "")
+
+
+def test_modo_auto_mensaje_suelto_reenvia():
+    bot = FakeBot()
+    payload = {
+        "kind": "media",
+        "items": [{"media_type": "photo", "file_id": "f", "caption_html": ""}],
+        "from_chat_id": 1,
+        "message_ids": [11],
+        "origin": {"type": "channel", "title": "C", "username": "c", "message_id": 5},
+    }
+    asyncio.run(publish_payload(bot, "@canal", payload, "auto"))
+    assert [c[0] for c in bot.calls] == ["forward_message"]
+
+
+def test_sin_origen_nada_cambia():
+    bot = FakeBot()
+    payload = {"kind": "text", "text_html": "hola", "from_chat_id": 1, "message_ids": [10]}
+    asyncio.run(publish_payload(bot, "@canal", payload, "reenvio"))
+    assert [c[0] for c in bot.calls] == ["send_message"], "sin origen no se reenvía jamás"
+    assert bot.calls[0][1]["text"] == "hola"
+
+
+def test_forward_fallido_cae_a_texto():
+    bot = FakeBot()
+    bot.fail_forward = True
+    payload = {
+        "kind": "text",
+        "text_html": "hola",
+        "from_chat_id": 1,
+        "message_ids": [10],
+        "origin": {"type": "channel", "title": "C", "username": "c", "message_id": 5},
+    }
+    asyncio.run(publish_payload(bot, "@canal", payload, "reenvio"))
+    tipos = [c[0] for c in bot.calls]
+    assert tipos == ["forward_message", "send_message"], tipos
+    assert "Vía" in bot.calls[-1][1]["text"]
+
+
+def test_modo_off_no_toca_nada():
+    bot = FakeBot()
+    payload = {
+        "kind": "text",
+        "text_html": "hola",
+        "from_chat_id": 1,
+        "message_ids": [10],
+        "origin": {"type": "channel", "title": "C", "username": "c"},
+    }
+    asyncio.run(publish_payload(bot, "@canal", payload, "off"))
+    assert bot.calls[0][1]["text"] == "hola"
+
+
+# ---------------------------------------------------------------- runner
+
+if __name__ == "__main__":
+    fallos = 0
+    pruebas = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    for nombre, fn in pruebas:
+        try:
+            fn()
+            print(f"  ok   {nombre}")
+        except Exception as exc:  # noqa: BLE001
+            fallos += 1
+            import traceback
+
+            print(f"  FALLO {nombre}: {exc}")
+            traceback.print_exc()
+    print(f"\n{len(pruebas) - fallos}/{len(pruebas)} pruebas correctas")
+    sys.exit(1 if fallos else 0)
