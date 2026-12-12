@@ -1,0 +1,36 @@
+[Unit]
+Description=Telegram Espaciador (publicaciones espaciadas en canal)
+Documentation=file:/opt/tg-espaciador/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tgbot
+Group=tgbot
+WorkingDirectory=/opt/tg-espaciador
+EnvironmentFile=/opt/tg-espaciador/.env
+# El "-" delante hace que un fallo aquí (p. ej. red aún no lista) no impida arrancar
+ExecStartPre=-/opt/tg-espaciador/.venv/bin/python /opt/tg-espaciador/bot.py --check
+ExecStart=/opt/tg-espaciador/.venv/bin/python /opt/tg-espaciador/bot.py
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=20
+
+# Endurecimiento básico
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/tg-espaciador/data
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tg-espaciador
+
+[Install]
+WantedBy=multi-user.target
