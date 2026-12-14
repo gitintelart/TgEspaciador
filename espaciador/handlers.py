@@ -26,8 +26,12 @@ from telegram.ext import ContextTypes
 
 from .db import Store
 from .payload import (
-    ORIGIN_HELP,
-    ORIGIN_MODES,
+    MAX_CAPTION,
+    MAX_TEXT,
+    attribution_text,
+    detect_media_type,
+    send_payload,
+    with_attribution,
     UnsupportedContent,
     origin_label,
     payload_from_album,
@@ -38,6 +42,7 @@ from .payload import (
 from .publisher import Publisher
 from .scheduling import fmt_ts, humanize_delta, parse_hhmm, parse_range, next_window_start_ts
 from .settings import Config
+from .signatures import Signatures, visible
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +74,8 @@ Mándame (o reenvíame) cualquier cosa por aquí y la apilo. Un álbum de fotos/
 /canal <code>@micanal</code> — canal destino (debe ser admin)
 /avisos on|off — aviso tras cada publicación
 /origen — qué hacer con el canal/usuario de origen de lo reenviado
+/firma — ver y configurar las firmas del canal
+/setfooter texto — sustituir la firma · /addfooter texto — añadir variante
 /stats — estadísticas
 /id — tu ID y el del chat
 """
@@ -224,7 +231,7 @@ class Handlers:
         pending = self.store.count_pending()
         now = time.time()
         await message.reply_text(
-            f"✅ Encolado como <b>#{item_id}</b> · {preview}\n"
+            f"✅ Encolado como <b>#{item_id}</b> · {escape(preview)}\n"
             f"📚 Pendientes: {pending}\n"
             f"⏭ Tocaría: {self._next_line(now)}",
             parse_mode=ParseMode.HTML,
@@ -276,7 +283,9 @@ class Handlers:
                     f"  ↳ próxima pausa: {fmt_ts(next_window_start_ts(now, self.tz, start), self.tz, now)}"
                 )
         lines.append(f"• Avisos de publicación: {'sí' if self.store.get_bool('notify_publish', True) else 'no'}")
-        lines.append(f"• Origen de lo reenviado: {self.store.get('origin_mode') or 'auto'}")
+        signatures = Signatures.load(self.store)
+        lines.append(f"• Firmas activas: {len(signatures.options) if signatures.enabled else 0} (/firma)")
+        lines.append(f"• Origen de lo reenviado: {self.store.get('origin_mode') or 'texto'}")
         await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
     @admin_required
@@ -636,51 +645,113 @@ class Handlers:
 
     @admin_required
     async def cmd_origen(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        actual = self.store.get("origin_mode") or "auto"
-        args = [a.lower() for a in context.args]
-        if not args:
-            lineas = [f"↩️ <b>Origen de los posts reenviados</b>: <code>{actual}</code>", ""]
-            for modo, desc in ORIGIN_HELP.items():
-                marca = "▶" if modo == actual else "•"
-                lineas.append(f"{marca} <code>{modo}</code> — {desc}")
-            lineas += [
-                "",
-                "Uso: <code>/origen reenvio</code> · <code>/origen texto</code> · "
-                "<code>/origen auto</code> · <code>/origen off</code>",
-            ]
-            await update.effective_message.reply_text("\n".join(lineas), parse_mode=ParseMode.HTML)
-            return
-
-        modo = args[0]
-        if modo not in ORIGIN_MODES:
-            await update.effective_message.reply_text(
-                f"No conozco el modo «{escape(modo)}».\n"
-                "Opciones: " + " · ".join(f"<code>{m}</code>" for m in ORIGIN_MODES),
-                parse_mode=ParseMode.HTML,
-            )
-            return
-
-        self.store.set("origin_mode", modo)
-        extra = {
-            "reenvio": (
-                "\n\n⚠️ Ojo: en un álbum se reenvía cada mensaje, así que saldrán como "
-                "mensajes separados en vez de como álbum. Y si el mensaje no era un reenvío, "
-                "el canal mostrará «Reenviado de <i>tu nombre</i>»."
-            ),
-            "texto": (
-                "\n\nSe añade una línea al principio del texto (o del pie de la primera "
-                "foto en los álbumes), con enlace a la fuente cuando se conoce."
-            ),
-            "auto": (
-                "\n\nMensaje suelto reenviado → reenvío real (cabecera de Telegram). "
-                "Álbum → línea «Vía …» para que siga siendo un álbum."
-            ),
-            "off": "\n\nLos posts se publican como hasta ahora, sin ninguna referencia al origen.",
-        }[modo]
+        if context.args and context.args[0].lower() in ("texto", "off"):
+            self.store.set("origin_mode", context.args[0].lower())
         await update.effective_message.reply_text(
-            f"✅ Origen: <b>{modo}</b>{extra}\n\n{ORIGIN_HELP[modo].capitalize()}.",
-            parse_mode=ParseMode.HTML,
+            f"Origen: {self.store.get('origin_mode')}.\n"
+            "/origen texto — añade 👤 Vía con enlace si hay usuario público.\n"
+            "/origen off — sin atribución. No se usa el reenvío clásico."
         )
+
+    @admin_required
+    async def cmd_firma(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        msg = update.effective_message
+        command = msg.text.split()[0].split('@')[0].lower()
+        signatures = Signatures.load(self.store)
+        if command in ('/setfooter', '/addfooter'):
+            parts = msg.text_html.split(maxsplit=1)
+            footer = parts[1].strip() if len(parts) == 2 else ''
+            if not 1 <= len(visible(footer).strip()) <= MAX_CAPTION:
+                await msg.reply_text(f'Uso: {command} Firma del canal (máximo 1024 caracteres).')
+                return
+            options = list(signatures.options) if command == '/addfooter' else []
+            if footer not in options:
+                options.append(footer)
+            # Comprobar que Telegram acepta el formato antes de guardarlo.
+            await msg.reply_text(footer, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+            self.store.set_many({'footers': json.dumps(options), 'footer_enabled': 1})
+            response = f'✅ Firma guardada y activada. Variantes: {len(options)}.'
+        elif command == '/clearfooter':
+            self.store.set('footers', '[]')
+            response = 'Firmas eliminadas.'
+        elif command == '/separator':
+            parts = msg.text.split(maxsplit=1)
+            if len(parts) != 2 or len(parts[1]) > 100:
+                await msg.reply_text(r'Uso: /separator \n—\n (hasta 100 caracteres)')
+                return
+            self.store.set('separator', parts[1].replace('\\n', '\n'))
+            response = '✅ Separador guardado.'
+        elif command in ('/on', '/off'):
+            self.store.set('footer_enabled', int(command == '/on'))
+            response = 'Firmas activadas.' if command == '/on' else 'Firmas pausadas.'
+        elif command == '/forwardmode':
+            if context.args in (['copy'], ['skip']):
+                self.store.set('forward_mode', context.args[0])
+            response = (f"Reenvíos directos al canal: {self.store.get('forward_mode', 'skip')}.\n"
+                        '/forwardmode copy — republica y borra el original (no álbumes).\n'
+                        '/forwardmode skip — deja el original. No afecta a la cola.')
+        else:
+            status = 'activadas' if signatures.enabled else 'pausadas'
+            await msg.reply_text(f'Firmas {status}: {len(signatures.options)}.\n'
+                                 '/setfooter texto · /addfooter variante · /clearfooter\n'
+                                 '/separator · /on · /off · /forwardmode')
+            for footer in signatures.options:
+                await msg.reply_text(footer, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+            return
+        await msg.reply_text(response)
+
+    async def on_channel_post(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Solo publicaciones nuevas del canal configurado, nunca ediciones."""
+        post = update.channel_post
+        target = self.pub.channel().lower()
+        if not target or not (target == str(post.chat_id) or
+                              (post.chat.username and target == '@' + post.chat.username.lower())):
+            return
+        signatures = Signatures.load(self.store)
+        if not signatures.enabled or not signatures.options:
+            return
+        media = detect_media_type(post)
+        if post.text is None and media in (None, 'video_note', 'sticker'):
+            return
+        try:
+            if post.forward_origin:
+                if (self.store.get('forward_mode') != 'copy' or post.media_group_id
+                        or post.reply_markup or post.has_protected_content):
+                    return
+                member = await context.bot.get_chat_member(post.chat_id, context.bot.id)
+                if not getattr(member, 'can_delete_messages', False):
+                    await self.pub.notify('⚠️ No puedo sustituir el reenvío: falta permiso para borrar.')
+                    return
+                payload = payload_from_message(post)
+                attr = attribution_text(payload.get('origin')) if self.store.get('origin_mode') != 'off' else None
+                decorated = with_attribution(payload, attr, signatures)
+                body = decorated['text_html'] if post.text is not None else decorated['items'][0]['caption_html']
+                # Nunca borrar un reenvío si no cabe la atribución o la firma.
+                if (attr and not body.startswith(attr)) or not signatures.has_footer(body):
+                    return
+                await send_payload(context.bot, post.chat_id, decorated)
+                try:
+                    await post.delete()
+                except TelegramError:
+                    await self.pub.notify(f'⚠️ Copia publicada, pero no pude borrar el original #{post.message_id}.')
+                return
+            if post.text is not None:
+                body = post.text_html
+                new = signatures.append(body, MAX_TEXT)
+                if new != body:
+                    await post.edit_text(new, parse_mode=ParseMode.HTML, reply_markup=post.reply_markup,
+                                         link_preview_options=post.link_preview_options)
+            else:
+                body = post.caption_html or ''
+                if post.media_group_id and not body:
+                    return
+                new = signatures.append(body, MAX_CAPTION)
+                if new != body:
+                    await post.edit_caption(new, parse_mode=ParseMode.HTML, reply_markup=post.reply_markup)
+        except TelegramError as exc:
+            log.warning('No pude firmar el mensaje %s: %s', post.message_id, exc)
+            await self.pub.notify('⚠️ No pude firmar el post del canal. Comprueba los permisos de edición.',
+                                  key='footer_error', throttle=300)
 
     @admin_required
     async def cmd_avisos(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

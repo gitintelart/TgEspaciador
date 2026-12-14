@@ -384,12 +384,12 @@ def test_mensaje_normal_no_tiene_origen():
 def test_atribucion_con_y_sin_usuario():
     canal = {"type": "channel", "title": "Canal & Cía", "username": "canal_x", "message_id": 7}
     txt = attribution_text(canal)
-    assert txt.startswith("🔗 Vía ")
-    assert 'href="https://t.me/canal_x/7"' in txt
+    assert txt.startswith("👤 Vía ")
+    assert 'href="https://t.me/canal_x"' in txt
     assert "Canal &amp; Cía" in txt  # escapado para HTML
 
     privado = {"type": "channel", "title": "Canal Privado", "username": None}
-    assert attribution_text(privado) == "🔗 Vía Canal Privado"
+    assert attribution_text(privado) == "👤 Vía Canal Privado"
 
     usuario = {"type": "user", "title": "Ana", "username": "ana"}
     assert 'href="https://t.me/ana"' in attribution_text(usuario)
@@ -402,12 +402,12 @@ def test_atribucion_con_y_sin_usuario():
 
 def test_atribucion_se_mete_en_texto_y_pie():
     txt = {"kind": "text", "text_html": "hola"}
-    nuevo = with_attribution(txt, "🔗 Vía X")
-    assert nuevo["text_html"] == "🔗 Vía X\n\nhola"
+    nuevo = with_attribution(txt, "👤 Vía X")
+    assert nuevo["text_html"] == "👤 Vía X\n\nhola"
     assert txt["text_html"] == "hola", "no debe mutar el original"
 
     media = {"kind": "media", "items": [{"media_type": "photo", "file_id": "f", "caption_html": "pie"}]}
-    assert with_attribution(media, "🔗 Vía X")["items"][0]["caption_html"] == "🔗 Vía X\n\npie"
+    assert with_attribution(media, "👤 Vía X")["items"][0]["caption_html"] == "👤 Vía X\n\npie"
 
     album = {
         "kind": "album",
@@ -416,14 +416,14 @@ def test_atribucion_se_mete_en_texto_y_pie():
             {"media_type": "photo", "file_id": "b", "caption_html": ""},
         ],
     }
-    nuevo = with_attribution(album, "🔗 Vía X")
-    assert nuevo["items"][0]["caption_html"] == "🔗 Vía X"
+    nuevo = with_attribution(album, "👤 Vía X")
+    assert nuevo["items"][0]["caption_html"] == "👤 Vía X"
     assert nuevo["items"][1]["caption_html"] == ""
 
 
 def test_atribucion_no_rompe_limites():
     largo = {"kind": "text", "text_html": "x" * 4090}
-    assert with_attribution(largo, "🔗 Vía X")["text_html"] == "x" * 4090  # no cabe -> se omite
+    assert with_attribution(largo, "👤 Vía X")["text_html"] == "x" * 4090  # no cabe -> se omite
 
 
 def test_payload_guarda_el_origen():
@@ -433,7 +433,7 @@ def test_payload_guarda_el_origen():
     assert "Canal Original" in preview_of(payload)
 
 
-def test_modo_reenvio_usa_forward_message():
+def test_modo_reenvio_antiguo_publica_como_texto():
     bot = FakeBot()
     payload = {
         "kind": "text",
@@ -443,8 +443,8 @@ def test_modo_reenvio_usa_forward_message():
         "origin": {"type": "channel", "title": "C", "username": "c", "message_id": 5},
     }
     asyncio.run(publish_payload(bot, "@canal", payload, "reenvio"))
-    assert [c[0] for c in bot.calls] == ["forward_message"]
-    assert bot.calls[0][1]["from_chat_id"] == 1 and bot.calls[0][1]["message_id"] == 10
+    assert [c[0] for c in bot.calls] == ["send_message"]
+    assert bot.calls[0][1]["text"] == '👤 Vía <a href="https://t.me/c">C</a>\n\nhola'
 
 
 def test_modo_texto_publica_con_linea_de_origen():
@@ -471,7 +471,7 @@ def test_modo_auto_album_usa_atribucion_no_forward():
     assert "Vía" in (primera.caption or "")
 
 
-def test_modo_auto_mensaje_suelto_reenvia():
+def test_modo_auto_mensaje_suelto_copia():
     bot = FakeBot()
     payload = {
         "kind": "media",
@@ -481,7 +481,8 @@ def test_modo_auto_mensaje_suelto_reenvia():
         "origin": {"type": "channel", "title": "C", "username": "c", "message_id": 5},
     }
     asyncio.run(publish_payload(bot, "@canal", payload, "auto"))
-    assert [c[0] for c in bot.calls] == ["forward_message"]
+    assert [c[0] for c in bot.calls] == ["send_photo"]
+    assert bot.calls[0][1]["caption"] == '👤 Vía <a href="https://t.me/c">C</a>'
 
 
 def test_sin_origen_nada_cambia():
@@ -492,7 +493,7 @@ def test_sin_origen_nada_cambia():
     assert bot.calls[0][1]["text"] == "hola"
 
 
-def test_forward_fallido_cae_a_texto():
+def test_reenvio_no_depende_del_original():
     bot = FakeBot()
     bot.fail_forward = True
     payload = {
@@ -504,7 +505,7 @@ def test_forward_fallido_cae_a_texto():
     }
     asyncio.run(publish_payload(bot, "@canal", payload, "reenvio"))
     tipos = [c[0] for c in bot.calls]
-    assert tipos == ["forward_message", "send_message"], tipos
+    assert tipos == ["send_message"], tipos
     assert "Vía" in bot.calls[-1][1]["text"]
 
 
@@ -519,6 +520,32 @@ def test_modo_off_no_toca_nada():
     }
     asyncio.run(publish_payload(bot, "@canal", payload, "off"))
     assert bot.calls[0][1]["text"] == "hola"
+
+
+def test_firmas_con_formato_y_limites():
+    from espaciador.signatures import Signatures
+
+    firmas = Signatures(("<b>Canal</b>",), " & ")
+    assert firmas.append("Texto", 10) == "Texto"
+    assert firmas.append("Texto", 13) == "Texto &amp; <b>Canal</b>"
+    assert firmas.append("Texto &amp; Canal", 100) == "Texto &amp; Canal"
+    assert firmas.append("", 5) == "<b>Canal</b>"
+    assert Signatures(("Larga", "A")).append("", 1) == "A"
+    assert Signatures(("A",), enabled=False).append("Post", 20) == "Post"
+
+
+def test_migracion_y_persistencia_de_firmas():
+    from espaciador.signatures import Signatures
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'old.db'
+        store = Store(path)
+        store.set_many({'origin_mode': 'reenvio', 'footers': '["Canal"]'})
+        store.close()
+        store = Store(path)
+        assert store.get('origin_mode') == 'texto'
+        assert Signatures.load(store).options == ('Canal',)
+        store.close()
 
 
 # ---------------------------------------------------------------- runner

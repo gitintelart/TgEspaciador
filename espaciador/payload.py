@@ -29,6 +29,8 @@ from telegram import (
 )
 from telegram.error import TelegramError
 
+from .signatures import Signatures, visible
+
 log = logging.getLogger(__name__)
 
 # Tipos de media que se pueden reenviar individualmente
@@ -162,7 +164,7 @@ def preview_of(payload: dict) -> str:
     sufijo = f" · ↩️ {origin_label(payload.get('origin'))}" if payload.get("origin") else ""
     if kind == "text":
         raw = payload.get("text_html", "")
-        plain = _strip_tags(raw).replace("\n", " ").strip()
+        plain = visible(raw).replace("\n", " ").strip()
         return f"📝 {plain[:90]}{'…' if len(plain) > 90 else ''}{sufijo}"
     items = payload.get("items") or []
     if kind == "album":
@@ -173,29 +175,17 @@ def preview_of(payload: dict) -> str:
         caption = next((it["caption_html"] for it in items if it.get("caption_html")), "")
         head = f"🖼 Álbum de {len(items)} ({detail})" if len(items) > 1 else "🖼 Álbum de 1"
         if caption:
-            plain = _strip_tags(caption).replace("\n", " ").strip()
+            plain = visible(caption).replace("\n", " ").strip()
             head += f": {plain[:70]}{'…' if len(plain) > 70 else ''}"
         return head + sufijo
     if items:
         it = items[0]
         icon = _ICONS.get(it["media_type"], "📎")
-        caption = _strip_tags(it.get("caption_html", "")).replace("\n", " ").strip()
+        caption = visible(it.get("caption_html", "")).replace("\n", " ").strip()
         base = f"{icon} {it['media_type']}"
         base = f"{base}: {caption[:80]}{'…' if len(caption) > 80 else ''}" if caption else base
         return base + sufijo
     return "(post)"
-
-
-def _strip_tags(html_text: str) -> str:
-    out, inside = [], False
-    for ch in html_text or "":
-        if ch == "<":
-            inside = True
-        elif ch == ">":
-            inside = False
-        elif not inside:
-            out.append(ch)
-    return "".join(out)
 
 
 def validate(message: Message) -> Optional[str]:
@@ -219,16 +209,6 @@ def validate(message: Message) -> Optional[str]:
 # ----------------------------------------------------------------------
 # Origen del mensaje (de dónde viene si es un reenvío)
 # ----------------------------------------------------------------------
-ORIGIN_MODES = ("off", "texto", "reenvio", "auto")
-
-ORIGIN_HELP = {
-    "off": "no añade nada (como hasta ahora)",
-    "texto": "añade una línea «Vía …» con enlace al origen",
-    "reenvio": "reenvía de verdad: Telegram pone su cabecera «Reenviado de…»",
-    "auto": "reenvío real si es un mensaje suelto; línea «Vía …» si es un álbum",
-}
-
-
 def origin_of(message: Message) -> Optional[dict]:
     """Saca el origen del mensaje (solo si es un reenvío)."""
     fo = getattr(message, "forward_origin", None)
@@ -283,23 +263,13 @@ def origin_of(message: Message) -> Optional[dict]:
 
 
 def attribution_text(origin: Optional[dict]) -> Optional[str]:
-    """Línea «🔗 Vía …» lista para meter en el texto o el pie de foto."""
     if not origin:
         return None
-    title = escape(origin.get("title") or "sin nombre")
+    title = escape(origin.get("title") or "un usuario")
     username = origin.get("username")
-    kind = origin.get("type")
-    if kind == "channel":
-        if username:
-            mid = origin.get("message_id")
-            url = f"https://t.me/{username}/{mid}" if mid else f"https://t.me/{username}"
-            return f'🔗 Vía <a href="{url}">{title}</a>'
-        return f"🔗 Vía {title}"
-    if kind == "chat":
-        return f'🔗 Vía <a href="https://t.me/{username}">{title}</a>' if username else f"🔗 Vía {title}"
-    if kind == "user":
-        return f'👤 Vía <a href="https://t.me/{username}">{title}</a>' if username else f"👤 Vía {title}"
-    return "👤 Vía un usuario"
+    if username:
+        return f'👤 Vía <a href="https://t.me/{escape(username)}">{title}</a>'
+    return f"👤 Vía {title}"
 
 
 def origin_label(origin: Optional[dict]) -> str:
@@ -312,39 +282,28 @@ def origin_label(origin: Optional[dict]) -> str:
     return titulo
 
 
-def with_attribution(payload: dict, attr: Optional[str]) -> dict:
-    """Devuelve una copia del post con la línea de atribución al principio.
+def decorate(body: str, limit: int, attr: Optional[str], signatures: Signatures) -> str:
+    if attr:
+        combined = f"{attr}\n\n{body}" if body else attr
+        if len(visible(combined)) <= limit:
+            body = combined
+        else:
+            log.warning("No cabe la atribución; se conserva el contenido original")
+    return signatures.append(body, limit)
 
-    Si no cabe (límite 4096 del texto / 1024 del pie), la pone al final; si
-    tampoco cabe, la omite.
-    """
-    if not attr:
-        return payload
-    nuevo = copy.deepcopy(payload)
-    if nuevo.get("kind") == "text":
-        body = nuevo.get("text_html") or ""
-        combinado = f"{attr}\n\n{body}" if body else attr
-        if len(combinado) > MAX_TEXT:
-            combinado = f"{body}\n\n{attr}" if body else attr
-        if len(combinado) > MAX_TEXT:
-            log.warning("Texto demasiado largo para añadir la atribución; se publica sin ella")
-            return payload
-        nuevo["text_html"] = combinado
-        return nuevo
 
-    items = nuevo.get("items") or []
-    if not items:
-        return payload
-    primero = items[0]
-    cap = primero.get("caption_html") or ""
-    combinado = f"{attr}\n\n{cap}" if cap else attr
-    if len(combinado) > MAX_CAPTION:
-        combinado = f"{cap}\n\n{attr}" if cap else attr
-    if len(combinado) > MAX_CAPTION:
-        log.warning("Pie de foto demasiado largo para añadir la atribución; se publica sin ella")
-        return payload
-    primero["caption_html"] = combinado
-    return nuevo
+def with_attribution(payload: dict, attr: Optional[str], signatures: Signatures = Signatures()) -> dict:
+    """Formatea una copia al publicar; nunca modifica la cola original."""
+    post = copy.deepcopy(payload)
+    if post["kind"] == "text":
+        post["text_html"] = decorate(post["text_html"], MAX_TEXT, attr, signatures)
+        if post["text_html"] != payload["text_html"]:
+            post["disable_preview"] = True
+    elif items := post.get("items"):
+        item = next((it for it in items if it.get("caption_html")), items[0])
+        if item["media_type"] not in ("sticker", "video_note"):
+            item["caption_html"] = decorate(item.get("caption_html") or "", MAX_CAPTION, attr, signatures)
+    return post
 
 
 # ----------------------------------------------------------------------
@@ -361,6 +320,7 @@ async def send_payload(bot, chat_id: str | int, payload: dict) -> list[int]:
         sent = await bot.send_message(
             chat_id=chat_id,
             text=payload["text_html"],
+            disable_web_page_preview=payload.get("disable_preview"),
             parse_mode="HTML",
         )
         return [sent.message_id]
@@ -406,46 +366,10 @@ async def send_payload(bot, chat_id: str | int, payload: dict) -> list[int]:
     return [sent.message_id]
 
 
-async def _forward_payload(bot, chat_id: str | int, payload: dict) -> list[int]:
-    """Reenvía los mensajes originales: Telegram conserva «Reenviado de…»."""
-    enviados: list[int] = []
-    for message_id in payload.get("message_ids") or []:
-        msg = await bot.forward_message(
-            chat_id=chat_id,
-            from_chat_id=payload["from_chat_id"],
-            message_id=message_id,
-        )
-        enviados.append(msg.message_id)
-    if not enviados:
-        raise TelegramError("no hay mensajes que reenviar")
-    return enviados
-
-
-async def publish_payload(bot, chat_id: str | int, payload: dict, origin_mode: str = "auto") -> list[int]:
-    """Publica el post aplicando la política de origen configurada.
-
-    - reenvio: reenvía de verdad (mantiene la cabecera «Reenviado de…»)
-    - texto:   envía el contenido y añade una línea «Vía …»
-    - auto:    reenvía si es un mensaje suelto; si es álbum, usa la línea «Vía …»
-    - off:     como siempre, sin nada
-    Si el reenvío falla (mensaje original borrado), cae al envío normal con la línea.
-    """
-    mode = origin_mode if origin_mode in ORIGIN_MODES else "auto"
-    origin = payload.get("origin")
-    if mode == "off" or not origin:
-        return await send_payload(bot, chat_id, payload)
-
-    es_album = payload.get("kind") == "album" and len(payload.get("items") or []) > 1
-    quiere_reenvio = mode == "reenvio" or (mode == "auto" and not es_album)
-
-    if quiere_reenvio:
-        try:
-            return await _forward_payload(bot, chat_id, payload)
-        except TelegramError as exc:
-            log.warning("No se pudo reenviar (%s): publico el contenido con la línea de origen", exc)
-            return await send_payload(bot, chat_id, with_attribution(payload, attribution_text(origin)))
-
-    return await send_payload(bot, chat_id, with_attribution(payload, attribution_text(origin)))
+async def publish_payload(bot, chat_id: str | int, payload: dict, origin_mode: str = "texto",
+                          signatures: Signatures = Signatures()) -> list[int]:
+    attr = None if origin_mode == "off" else attribution_text(payload.get("origin"))
+    return await send_payload(bot, chat_id, with_attribution(payload, attr, signatures))
 
 
 def _input_media(item: dict):

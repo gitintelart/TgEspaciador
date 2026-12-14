@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from html import escape
 from typing import Optional
 
 from telegram.constants import ParseMode
@@ -19,6 +20,7 @@ from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, Tele
 
 from .db import Store
 from .payload import publish_payload
+from .signatures import Signatures
 from .scheduling import in_night_window, night_end_ts, parse_hhmm, pick_gap_seconds
 
 log = logging.getLogger(__name__)
@@ -190,7 +192,8 @@ class Publisher:
         log.info("Publicando post #%s en %s", item["id"], channel)
         try:
             message_ids = await publish_payload(
-                self.bot, channel, payload, self.store.get("origin_mode") or "auto"
+                self.bot, channel, payload, self.store.get("origin_mode") or "texto",
+                Signatures.load(self.store),
             )
         except RetryAfter as exc:
             wait = _retry_after_seconds(exc) + 2
@@ -221,7 +224,7 @@ class Publisher:
                 self.store.set("retry_after_at", time.time() + ITEM_ERROR_COOLDOWN)
                 await self.notify(
                     f"❌ Descartado el post #{item['id']} tras {attempts} intentos:\n"
-                    f"<i>{exc}</i>\n\nResumen: <code>{item['preview']}</code>"
+                    f"<i>{exc}</i>\n\nResumen: <code>{escape(item['preview'])}</code>"
                 )
                 return False, f"Descartado tras {attempts} intentos: {exc}"
 
@@ -254,7 +257,7 @@ class Publisher:
 
             await self.notify(
                 f"✅ Publicado el post #{item['id']}\n"
-                f"{item['preview']}\n"
+                f"{escape(item['preview'])}\n"
                 f"⏭ Siguiente: {fmt_ts(published_at + gap, self.tz())}"
             )
         return True, "Publicado."

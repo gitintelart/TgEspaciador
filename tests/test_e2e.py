@@ -74,6 +74,13 @@ class Handler(BaseHTTPRequestHandler):
             }
         elif method in {"setMyCommands", "deleteWebhook"}:
             result = True
+        elif method == "getChatMember":
+            result = {"status": "administrator", "user": {"id": 123, "first_name": "Bot", "is_bot": True},
+                      "can_delete_messages": True, "can_post_messages": True, "can_edit_messages": True,
+                      "can_post_stories": False, "can_edit_stories": False, "can_delete_stories": False,
+                      "can_be_edited": False, "is_anonymous": False, "can_manage_chat": True,
+                      "can_manage_video_chats": False, "can_restrict_members": False,
+                      "can_promote_members": False, "can_change_info": False, "can_invite_users": False}
         elif method == "deleteMessage":
             result = True
         elif method == "sendMediaGroup":
@@ -276,6 +283,7 @@ async def main() -> int:
         await app.process_update(
             msg_update(40, text="Post de otro canal", bot=app.bot, reenviado_de="canal_original")
         )
+        await app.process_update(msg_update(41, text="/setfooter Mi & Canal", bot=app.bot))
         pend = store.pending()
         assert pend, "no se encoló el reenvío"
         payload = json.loads(pend[-1]["payload"])
@@ -284,11 +292,11 @@ async def main() -> int:
 
         store.set_many({"last_publish_at": time.time() - 7200, "next_publish_at": 0})
         await publisher.tick()
-        forwards = [c for c in STATE.calls if c[0] == "forwardMessage"]
-        assert forwards, "debería reenviar, no re-publicar el contenido"
-        assert forwards[-1][1]["chat_id"] == CHANNEL
-        assert forwards[-1][1]["from_chat_id"] == ADMIN
-        print("  ok   publicado como reenvío real (cabecera «Reenviado de…» intacta)")
+        assert not any(method == "forwardMessage" for method, _ in STATE.calls)
+        sent = [data for method, data in STATE.calls if method == 'sendMessage' and data['chat_id'] == CHANNEL]
+        assert sent[-1]['text'] == ('👤 Vía <a href="https://t.me/canal_original">Canal Original</a>'
+                                    '\n\nPost de otro canal\n\nMi &amp; Canal')
+        print("  ok   publicado con autor enlazado, texto y firma")
 
         # 10) Álbum reenviado: sigue siendo álbum y lleva la línea «Vía …»
         store.clear_pending()
@@ -307,6 +315,8 @@ async def main() -> int:
         primero = grupos[-1][1]["media"][0]
         caption = (primero.get("caption") if isinstance(primero, dict) else primero.caption) or ""
         assert "Vía" in caption and "canal_original" in caption, caption
+        assert caption.endswith("fotos\n\nMi &amp; Canal")
+        assert not grupos[-1][1]["media"][1].get("caption")
         print("  ok   álbum reenviado: sigue siendo álbum y con «Vía …» en el pie")
 
         # 11) /origen cambia el modo
@@ -314,6 +324,45 @@ async def main() -> int:
         assert (store.get("origin_mode") or "") == "texto", store.get("origin_mode")
         await app.process_update(msg_update(61, text="/origen", bot=app.bot))
         print("  ok   /origen funciona")
+
+        async def channel_post(channel, text, **extra):
+            post = {"chat": {"id": channel, "type": "channel"}, "message_id": 99,
+                    "date": int(time.time()), "text": text, **extra}
+            if text is None:
+                post.pop("text")
+            await app.process_update(Update.de_json({"update_id": 99, "channel_post": post}, app.bot))
+
+        await app.process_update(msg_update(62, text=r"/separator \n—\n", bot=app.bot))
+        await channel_post(CHANNEL, "Manual")
+        assert STATE.calls[-1][0] == 'editMessageText', STATE.calls[-1]
+        assert STATE.calls[-1][1]['text'] == 'Manual\n—\nMi &amp; Canal'
+        photo = [{"file_id": "f1", "file_unique_id": "u1", "width": 100, "height": 100}]
+        await channel_post(CHANNEL, None, photo=photo)
+        assert STATE.calls[-1][0] == 'editMessageCaption'
+        assert STATE.calls[-1][1]['caption'] == 'Mi &amp; Canal'
+        before = len(STATE.calls)
+        await channel_post(CHANNEL, "Manual\n—\nMi & Canal")
+        await channel_post(CHANNEL - 1, "Otro canal")
+        assert len(STATE.calls) == before
+        origin = {"type": "hidden_user", "date": int(time.time()), "sender_user_name": "Ana"}
+        await channel_post(CHANNEL, "Manual", forward_origin=origin)
+        assert len(STATE.calls) == before  # no reemplazar sin autorización
+        await app.process_update(msg_update(66, text="/forwardmode copy", bot=app.bot))
+        await channel_post(CHANNEL, "Manual", forward_origin=origin)
+        assert [method for method, _ in STATE.calls[-3:]] == ['getChatMember', 'sendMessage', 'deleteMessage']
+        assert STATE.calls[-2][1]['text'] == '👤 Vía Ana\n\nManual\n—\nMi &amp; Canal'
+        assert STATE.calls[-1][1]['message_id'] == 99
+        await channel_post(CHANNEL, 'a' * 4096, forward_origin=origin)
+        assert STATE.calls[-1][0] == 'getChatMember'
+        await app.process_update(msg_update(63, text="/addfooter Alternativa", bot=app.bot))
+        assert json.loads(store.get('footers')) == ['Mi &amp; Canal', 'Alternativa']
+        await app.process_update(msg_update(64, text="/off", bot=app.bot))
+        before = len(STATE.calls)
+        await channel_post(CHANNEL, "Pausado")
+        assert len(STATE.calls) == before
+        await app.process_update(msg_update(65, text="/clearfooter", bot=app.bot))
+        assert json.loads(store.get('footers')) == []
+        print("  ok   firmas, separador, canal manual, pausas y duplicados")
 
         await app.stop()
         await app.shutdown()
