@@ -52,6 +52,9 @@ COMANDOS = [
     BotCommand("zona", "Zona horaria"),
     BotCommand("avisos", "Avisos de publicación on/off"),
     BotCommand("origen", "Mantener el canal/usuario de origen al reenviar"),
+    BotCommand("firma", "Ver las firmas del canal y sus opciones"),
+    BotCommand("setfooter", "Establecer o reemplazar la firma"),
+    BotCommand("addfooter", "Añadir una variante de firma"),
     BotCommand("stats", "Estadísticas"),
     BotCommand("ayuda", "Ayuda"),
 ]
@@ -128,6 +131,10 @@ def build_application(cfg: Config) -> Application:
     app.bot_data["handlers"] = handlers
 
     add = app.add_handler
+    add(MessageHandler(filters.UpdateType.CHANNEL_POST, handlers.on_channel_post))
+    add(CommandHandler(["firma", "setfooter", "addfooter", "getfooter", "clearfooter",
+                        "separator", "on", "off", "forwardmode"], handlers.cmd_firma,
+                       filters=filters.ChatType.PRIVATE))
     add(CommandHandler(["start", "ayuda", "help"], handlers.cmd_start))
     add(CommandHandler(["estado", "status"], handlers.cmd_estado))
     add(CommandHandler(["cola", "lista", "queue"], handlers.cmd_cola))
@@ -234,7 +241,7 @@ def main() -> int:
     app = build_application(cfg)
     log.info("Arrancando el bot (polling)…")
     try:
-        app.run_polling(allowed_updates=["message", "callback_query"], drop_pending_updates=False)
+        app.run_polling(allowed_updates=["message", "callback_query", "channel_post"], drop_pending_updates=False)
     except InvalidToken:
         log.error(
             "TOKEN INVÁLIDO: Telegram rechaza el BOT_TOKEN del fichero .env. "

@@ -117,7 +117,8 @@ Los valores de `.env` solo siembran la BD **la primera vez**; luego manda la BD 
 | `/cancelar_ultimo` | Borra del canal el último publicado y lo devuelve a la cola |
 | `/hecho` | "Acabo de publicar a mano": reinicia el contador |
 | `/pausar` · `/reanudar` | Parar / reanudar |
-| `/origen` | Qué hacer con el canal/usuario de origen de lo que reenvías |
+| `/origen` | Mostrar u ocultar el autor de los reenvíos |
+| `/firma` | Ver y configurar las firmas del canal |
 | `/stats` | Pendientes, publicados totales, últimas 24 h, última semana, descartes |
 
 ### Ritmo
@@ -140,36 +141,49 @@ Los valores de `.env` solo siembran la BD **la primera vez**; luego manda la BD 
 
 Los mensajes de confirmación de cada post encolado llevan botones **👁 Ver · ⬆️ Prioridad · 🗑 Borrar**.
 
-### Mantener el canal/usuario de origen (`/origen`)
+### Origen de los reenvíos y firmas
 
-Si reenvías al bot un post de otro canal (o de un usuario), el bot **guarda de dónde viene**.
-Con `/origen` decides qué se ve en el canal al publicarlo:
+Al reenviar **al chat privado del bot**, el contenido se publica sin la cabecera de Telegram.
+Por ejemplo, con una firma configurada:
 
-| Modo | Qué hace | Cuándo usarlo |
-|---|---|---|
-| `off` | Nada, como hasta ahora | No quieres atribución |
-| **`auto`** (por defecto) | Mensaje suelto → **reenvío real** (cabecera *Reenviado de…* de Telegram). Álbum → línea `🔗 Vía …` | Lo normal: mantiene el origen sin romper álbumes |
-| `reenvio` | Reenvía **siempre**, también álbumes | Quieres la cabecera de Telegram sí o sí |
-| `texto` | Siempre una línea `🔗 Vía @canal` con enlace | Quieres atribución «limpia», sin que parezca reenviado |
+> 👤 Vía [Juma Freeride](https://t.me/JumaFreeride)
+>
+> Texto original de la publicación.
+>
+> 📢 Sigue nuestro canal
 
-```bash
-/origen                 # ver el modo actual
-/origen auto            # recomendado
-```
+La primera línea enlaza al perfil o canal, no a una publicación concreta. Si Telegram solo
+comparte un nombre, se muestra sin enlace. Los mensajes propios no llevan esa línea.
+`/origen texto` activa la atribución y `/origen off` la oculta. Los modos antiguos `auto`
+y `reenvio` pasan a `texto` automáticamente. No hace falta vaciar la cola.
 
-Detalles que importan:
+**Para sustituir TGsignbot**, consulta primero `/getfooter` en el bot antiguo, desactívalo
+con `/off` y configura la firma en el chat privado de Espaciador. No se importa `state.json`.
+Solo los administradores de `ADMIN_IDS` pueden cambiar estos ajustes.
 
-- **Los mensajes que no son reenvíos nunca se ven afectados**: se publican igual que antes.
-- En modo `reenvio`, un álbum se reenvía mensaje a mensaje, y entonces **salen como mensajes
-  separados** (Telegram no permite reenviar un álbum como álbum). Por eso el modo por defecto
-  usa la línea `Vía …` en álbumes: siguen siendo un solo post con su pie de foto.
-- Si el mensaje no era un reenvío y fuerzas `reenvio`, el canal mostrará *Reenviado de <tu
-  nombre>* — es cómo funciona Telegram.
-- La atribución por texto enlaza a `t.me/canal/mensaje` cuando el canal de origen es público;
-  si es privado, solo aparece el nombre (Telegram no permite enlazar canales privados).
-- Si borras el mensaje original de tu chat con el bot, el reenvío falla y el bot **cae
-  automáticamente** a publicar el contenido con la línea `Vía …` (no se pierde el post).
-- `/ver 12` te muestra el origen detectado de cada post en cola.
+| Comando | Función |
+|---|---|
+| `/setfooter 📢 Sigue nuestro canal` | Sustituye todas las firmas y activa la nueva. Usa el formato de Telegram para insertar enlaces, negrita, etc. |
+| `/addfooter 🏔 Comparte esta publicación` | Añade una variante. Al publicar se elige una al azar entre las que caben. |
+| `/firma` o `/getfooter` | Muestra las variantes formateadas y su estado. |
+| `/separator \n—\n` | Cambia el separador. Usa `/separator \n\n` para recuperar la línea en blanco. |
+| `/off` y `/on` | Pausa o reactiva las firmas sin detener la cola ni borrar las variantes. |
+| `/clearfooter` | Elimina todas las firmas. |
+
+Las firmas se guardan en SQLite. Se aplican **al publicar**, también a lo que ya está en cola.
+En los álbumes de la cola se usa el primer pie con texto o, si no hay ninguno, el primer elemento.
+El bot conserva el contenido y omite lo que no cabe (4096 caracteres de texto o 1024 de pie),
+dando prioridad al origen. Los stickers y las notas de vídeo no admiten pie.
+
+**Si publicas directamente en el canal** configurado, concede también *Editar mensajes*.
+Con las firmas activas, el bot edita textos y pies de publicaciones nuevas, sin añadirlos a la cola.
+En álbumes manuales solo edita los elementos que ya tienen pie. No modifica el historial.
+
+Los reenvíos directos al canal no se pueden editar. Por defecto, `/forwardmode skip` los deja
+intactos. Con `/forwardmode copy`, firmas activas y permiso *Borrar mensajes*, el bot publica
+una copia firmada y después **borra el original**. Cambia el ID del mensaje y no se conservan
+sus reacciones ni comentarios. No sustituye álbumes, mensajes protegidos ni mensajes con botones.
+Para evitar estos límites, reenvía al chat privado del bot.
 
 ---
 
@@ -198,7 +212,7 @@ tg-espaciador/
 │   ├── payload.py            # mensaje de Telegram <-> post guardable <-> envío
 │   ├── publisher.py          # el "tick": ¿toca publicar? publica y programa el siguiente
 │   └── handlers.py           # comandos, entrada de contenido, callbacks de botones
-├── tests/                    # 40 pruebas offline (incluye integración con API simulada)
+├── tests/                    # pruebas offline (incluye integración con API simulada)
 ├── deploy/
 │   ├── tg-espaciador.service # unidad systemd endurecida
 │   └── install.sh            # instalador para Ubuntu

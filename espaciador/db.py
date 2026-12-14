@@ -36,7 +36,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "next_publish_at": "0",     # epoch en que toca el siguiente (0 = cuando haya algo)
     "retry_after_at": "0",      # cooldown tras un error de la API
     "notify_publish": "1",      # avisar al admin de cada publicación
-    "origin_mode": "auto",      # off | texto | reenvio | auto (atribución del origen)
+    "origin_mode": "texto",     # texto | off
     "last_gap_seconds": "0",    # hueco realmente usado la última vez (informativo)
 }
 
@@ -78,6 +78,10 @@ class Store:
                 self._conn.execute(
                     "INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (key, value)
                 )
+            # Las instalaciones anteriores también pasan a publicar sin cabecera.
+            self._conn.execute(
+                "UPDATE settings SET value='texto' WHERE key='origin_mode' AND value IN ('auto','reenvio')"
+            )
             self._conn.commit()
 
     # ------------------------------------------------------------------

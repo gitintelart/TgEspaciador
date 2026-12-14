@@ -238,11 +238,11 @@ def test_origen_modos():
     with tempfile.TemporaryDirectory() as tmp:
         store, pub, h = _setup(tmp)
         rec: list = []
-        assert (store.get("origin_mode") or "") == "auto"  # por defecto
+        assert (store.get("origin_mode") or "") == "texto"  # por defecto
         _run(h.cmd_origen(_update(rec), _ctx(["reenvio"])))
-        assert store.get("origin_mode") == "reenvio"
+        assert store.get("origin_mode") == "texto"
         _run(h.cmd_origen(_update(rec), _ctx(["basura"])))
-        assert store.get("origin_mode") == "reenvio", "no debe aceptar modos inventados"
+        assert store.get("origin_mode") == "texto", "no debe aceptar modos inventados"
         _run(h.cmd_origen(_update(rec), _ctx(["texto"])))
         assert store.get("origin_mode") == "texto"
         _run(h.cmd_origen(_update(rec), _ctx()))       # muestra el estado
