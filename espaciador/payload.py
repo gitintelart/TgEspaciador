@@ -12,8 +12,9 @@ Formato del payload:
 
 Cada item: {"media_type": "photo|video|...", "file_id": "...", "caption_html": "..."}
 
-`link` es el enlace del que sale la vista previa (null si no hay). Los posts
-encolados por versiones anteriores no lo llevan: se busca en su HTML al publicar.
+`link` es el enlace del que sale la vista previa (null si no hay); nunca uno que
+lleve al origen de un reenvío. Si un post encolado por una versión anterior no lo
+trae, o trae el del origen, se busca en su HTML al publicar.
 """
 
 from __future__ import annotations
@@ -89,30 +90,58 @@ def _html_caption(message: Message) -> str:
     return escape(message.caption or "")
 
 
-def link_of(message: Message) -> Optional[str]:
-    """Enlace para la vista previa: el de la tarjeta del mensaje o, si no la lleva, el primero."""
-    options = message.link_preview_options
-    if options and options.url:
-        return options.url
-    links = message.parse_entities([MessageEntity.URL, MessageEntity.TEXT_LINK])
-    for entity, text in sorted(links.items(), key=lambda pair: pair[0].offset):
-        url = entity.url or text
+# ----------------------------------------------------------------------
+# Enlace del que sale la vista previa
+# ----------------------------------------------------------------------
+# t.me/nombre, t.me/s/nombre, t.me/boost/nombre, nombre.t.me y las invitaciones t.me/+código
+_TELEGRAM_LINK = re.compile(
+    r"(?:https?://)?(?:(?:www\.)?(?:t\.me|telegram\.(?:me|dog))/(?:s/|boost/)*([\w+]+)|([\w-]+)\.t\.me\b)",
+    re.IGNORECASE,
+)
+# En el HTML guardado: <a href="..."> o la URL a la vista, con o sin https://
+_HTML_LINK = re.compile(
+    r'<a href="([^"]+)"'
+    r"|((?:(?i:https?)://|\b(?:[\w-]+\.)+[a-z]{2,}(?=[/?#]))(?:\([^\s<()]*\)|[^\s<()])+)"
+)
+
+
+def _leads_to(origin: Optional[dict], url: str) -> bool:
+    """¿Lleva al canal, grupo o persona de donde viene el reenvío?"""
+    found = _TELEGRAM_LINK.match(url)
+    if not origin or not found:
+        return False
+    name = (found[1] or found[2]).lower()
+    if name.startswith("+") or name == "joinchat":
+        # Una invitación no dice de quién es; en el post de un canal, casi siempre es la suya
+        return origin.get("type") in ("channel", "chat")
+    return name == (origin.get("username") or "").lower()
+
+
+def _first_link(urls: Iterable[str], origin: Optional[dict]) -> Optional[str]:
+    """Primer enlace que puede llevar vista previa y no lleva al origen del reenvío."""
+    for url in urls:
         if not re.match(r"\w+://", url) and re.search(r"[/?#]", url):
             url = f"http://{url}"  # «youtu.be/abc»
         # Como Telegram, se saltan los tg:// y los dominios sueltos («amazon.es»)
-        if url.lower().startswith(("http://", "https://")):
+        if url.lower().startswith(("http://", "https://")) and not _leads_to(origin, url):
             return url
     return None
 
 
-def _link_in_html(html: str) -> Optional[str]:
-    """Primer enlace de un post antiguo, del que solo queda el HTML."""
-    found = re.search(
-        r'<a href="(https?://[^"]+)"|(https?://(?:\([^\s<()]*\)|[^\s<()])+)', html, re.IGNORECASE
-    )
-    if not found:
-        return None
-    return found[1] or unescape(found[2]).rstrip(".,;:!?…>\"'»”’")
+def link_of(message: Message) -> Optional[str]:
+    """Enlace para la vista previa: el de la tarjeta del mensaje o, si no sirve, el primero."""
+    origin, options = origin_of(message), message.link_preview_options
+    if options and options.url and not _leads_to(origin, options.url):
+        return options.url
+    links = message.parse_entities([MessageEntity.URL, MessageEntity.TEXT_LINK])
+    links = sorted(links.items(), key=lambda pair: pair[0].offset)
+    return _first_link((entity.url or text for entity, text in links), origin)
+
+
+def _link_in_html(html: str, origin: Optional[dict]) -> Optional[str]:
+    """Lo mismo para los posts antiguos, de los que solo queda el HTML."""
+    found = _HTML_LINK.findall(html)
+    return _first_link((href or unescape(url).rstrip(".,;:!?…>\"'»”’") for href, url in found), origin)
 
 
 def detect_media_type(message: Message) -> Optional[str]:
@@ -330,13 +359,15 @@ def with_attribution(payload: dict, attr: Optional[str], signatures: Signatures 
     """Formatea una copia al publicar; nunca modifica la cola original."""
     post = copy.deepcopy(payload)
     if post["kind"] == "text":
-        link = post["link"] if "link" in post else _link_in_html(post["text_html"])
+        origin, link = post.get("origin"), post.get("link")
+        if "link" not in post or (link and _leads_to(origin, link)):
+            link = _link_in_html(post["text_html"], origin)
         post["text_html"] = decorate(post["text_html"], MAX_TEXT, attr, signatures)
         if link:
             # Telegram ignora el tamaño si no se le indica la URL
             post["link_preview"] = LinkPreviewOptions(url=link, prefer_large_media=True)
-        elif post["text_html"] != payload["text_html"]:
-            # Sin enlace propio, el de la firma no debe generar una tarjeta
+        else:
+            # Que no salga la tarjeta de la firma ni la del origen del reenvío
             post["link_preview"] = LinkPreviewOptions(is_disabled=True)
     elif items := post.get("items"):
         item = next((it for it in items if it.get("caption_html")), items[0])

@@ -588,12 +588,42 @@ def test_enlace_elegido_para_la_vista_previa():
         assert payload_from_message(mensaje)["link"] == esperado, mensaje.text
 
 
-def _vista_previa(payload: dict, firma: str = "") -> LinkPreviewOptions:
+def test_vista_previa_ignora_los_enlaces_al_origen():
+    """En un reenvío no sale la tarjeta de quien lo publicó: se busca otro enlace."""
+    canal = {"type": "channel", "date": 0, "message_id": 3,
+             "chat": {"id": -100, "type": "channel", "title": "Otro", "username": "Otro_Canal"}}
+    ana = {"type": "user", "date": 0,
+           "sender_user": {"id": 5, "is_bot": False, "first_name": "Ana", "username": "ana"}}
+    noticia = "https://a.com/1"
+
+    def elegido(origen, *urls, **extra):
+        mensaje = _mensaje(" y ".join(urls), *((url, None) for url in urls), forward_origin=origen, **extra)
+        return payload_from_message(mensaje)["link"]
+
+    for suyo in (
+        "https://t.me/otro_canal", "t.me/Otro_Canal/15?single", "https://t.me/s/otro_canal",
+        "https://t.me/boost/otro_canal", "https://www.telegram.me/otro_canal", "https://otro_canal.t.me/15",
+        "https://t.me/+AbC-123", "https://t.me/joinchat/AbC",  # invitaciones: se dan por suyas
+    ):
+        assert elegido(canal, suyo) is None, suyo
+        assert elegido(canal, suyo, link_preview_options={"url": suyo}) is None, suyo
+        assert elegido(canal, suyo, noticia) == noticia, suyo
+    assert elegido(ana, "https://t.me/ana") is None
+
+    # Los demás enlaces de Telegram sí la llevan
+    for ajeno in ("https://t.me/otro_canal_2", "https://t.me/tercero/7", "https://t.dog/otro_canal",
+                  "https://a.com/t.me/otro_canal"):
+        assert elegido(canal, ajeno) == ajeno
+    assert elegido(ana, "https://t.me/+AbC") == "https://t.me/+AbC"
+    assert elegido(None, "https://t.me/otro_canal") == "https://t.me/otro_canal"
+
+
+def _vista_previa(payload: dict, firma: str = "", modo: str = "texto") -> LinkPreviewOptions:
     from espaciador.signatures import Signatures
 
     bot = FakeBot()
     firmas = Signatures((firma,) if firma else ())
-    asyncio.run(publish_payload(bot, "@canal", {"kind": "text", **payload}, "texto", firmas))
+    asyncio.run(publish_payload(bot, "@canal", {"kind": "text", **payload}, modo, firmas))
     return bot.calls[0][1]["link_preview_options"]
 
 
@@ -607,23 +637,31 @@ def test_vista_previa_al_publicar():
     assert _vista_previa({**enlace, **origen}) == grande
     assert _vista_previa({**enlace, **origen}, firma) == grande
 
-    # Sin enlace propio, ni la firma ni «Vía» generan tarjeta
-    sin_enlace = {"text_html": "hola", "link": None}
-    assert _vista_previa(sin_enlace, firma) == LinkPreviewOptions(is_disabled=True)
-    assert _vista_previa({**sin_enlace, **origen}) == LinkPreviewOptions(is_disabled=True)
+    # Sin enlace propio no sale ninguna: ni la de la firma ni la del origen, aunque no se añada nada
+    ninguna = LinkPreviewOptions(is_disabled=True)
+    assert _vista_previa({"text_html": "hola", "link": None}, firma) == ninguna
+    assert _vista_previa({"text_html": "Únete: https://t.me/c", "link": None, **origen}, modo="off") == ninguna
 
 
 def test_vista_previa_de_lo_que_ya_estaba_en_cola():
-    """Los posts encolados antes de guardar `link` lo sacan de su HTML."""
+    """Los posts encolados por versiones anteriores, sin `link` o con el del origen, lo sacan de su HTML."""
+    origen = {"type": "channel", "title": "C", "username": "c_oficial"}
     wiki = "https://es.wikipedia.org/wiki/Mercurio_(planeta)"
     for html, esperado in (
         ("Mira (https://a.com/?x=1&amp;y=2).", "https://a.com/?x=1&y=2"),
         (f"<b>{wiki}</b>", wiki),
         ('<a href="tg://user?id=5">Ana</a>: <a href="https://a.com/1">aquí</a>', "https://a.com/1"),
+        ("En amazon.es: youtu.be/abc", "http://youtu.be/abc"),
+        ('<a href="https://t.me/c_oficial">Únete</a> t.me/c_oficial www.a.com/1', "http://www.a.com/1"),
+        ("Entra.Gratis/ya en https://a.com/1", "https://a.com/1"),
     ):
-        opciones = _vista_previa({"text_html": html}, "Mi canal")
-        assert opciones == LinkPreviewOptions(url=esperado, prefer_large_media=True), opciones
-    assert _vista_previa({"text_html": "hola"}, "Mi canal") == LinkPreviewOptions(is_disabled=True)
+        for post in ({"text_html": html}, {"text_html": html, "link": "https://t.me/c_oficial"}):
+            opciones = _vista_previa({**post, "origin": origen}, "Mi canal")
+            assert opciones == LinkPreviewOptions(url=esperado, prefer_large_media=True), (post, opciones)
+    for html in ("hola", "Compra en amazon.es", "Únete: t.me/c_oficial"):
+        for post in ({"text_html": html}, {"text_html": html, "link": "https://t.me/c_oficial"}):
+            opciones = _vista_previa({**post, "origin": origen}, modo="off")
+            assert opciones == LinkPreviewOptions(is_disabled=True), (post, opciones)
 
 
 # ---------------------------------------------------------------- runner

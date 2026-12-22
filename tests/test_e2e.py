@@ -314,6 +314,17 @@ async def main() -> int:
         assert sent[-1]['link_preview_options'] == {"url": "https://youtu.be/abc", "prefer_large_media": True}
         print("  ok   vista previa del enlace, también con «Vía» y firma")
 
+        # 9c) El enlace al canal de origen se queda en el texto, pero sin su tarjeta
+        await app.process_update(
+            msg_update(43, text="Únete: https://t.me/canal_original", bot=app.bot, reenviado_de="canal_original")
+        )
+        store.set_many({"last_publish_at": time.time() - 7200, "next_publish_at": 0})
+        await publisher.tick()
+        sent = [data for method, data in STATE.calls if method == 'sendMessage' and data['chat_id'] == CHANNEL]
+        assert "Únete: https://t.me/canal_original" in sent[-1]['text']
+        assert sent[-1]['link_preview_options'] == {"is_disabled": True}
+        print("  ok   sin vista previa del canal de origen")
+
         # 10) Álbum reenviado: sigue siendo álbum y lleva la línea «Vía …»
         store.clear_pending()
         for i, mid in enumerate((50, 51, 52)):
