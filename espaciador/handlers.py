@@ -14,7 +14,7 @@ from html import escape
 from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message, Update
 
 try:  # PTB >= 20.7 renombró ChatMember a ChatMemberMember/ChatMemberAdministrator...
     from telegram import ChatMemberAdministrator, ChatMemberOwner
@@ -30,6 +30,7 @@ from .payload import (
     MAX_TEXT,
     attribution_text,
     detect_media_type,
+    link_of,
     send_payload,
     with_attribution,
     UnsupportedContent,
@@ -649,7 +650,7 @@ class Handlers:
             self.store.set("origin_mode", context.args[0].lower())
         await update.effective_message.reply_text(
             f"Origen: {self.store.get('origin_mode')}.\n"
-            "/origen texto — añade 👤 Vía con enlace si hay usuario público.\n"
+            "/origen texto — añade 👤 Vía y el nombre, sin enlace.\n"
             "/origen off — sin atribución. No se usa el reenvío clásico."
         )
 
@@ -739,8 +740,10 @@ class Handlers:
                 body = post.text_html
                 new = signatures.append(body, MAX_TEXT)
                 if new != body:
+                    # Si el post no lleva enlace, el de la firma no debe generar una tarjeta
+                    preview = post.link_preview_options if link_of(post) else LinkPreviewOptions(is_disabled=True)
                     await post.edit_text(new, parse_mode=ParseMode.HTML, reply_markup=post.reply_markup,
-                                         link_preview_options=post.link_preview_options)
+                                         link_preview_options=preview)
             else:
                 body = post.caption_html or ''
                 if post.media_group_id and not body:

@@ -146,14 +146,14 @@ Los mensajes de confirmación de cada post encolado llevan botones **👁 Ver ·
 Al reenviar **al chat privado del bot**, el contenido se publica sin la cabecera de Telegram.
 Por ejemplo, con una firma configurada:
 
-> 👤 Vía [Juma Freeride](https://t.me/JumaFreeride)
+> 👤 Vía Juma Freeride
 >
 > Texto original de la publicación.
 >
 > 📢 Sigue nuestro canal
 
-La primera línea enlaza al perfil o canal, no a una publicación concreta. Si Telegram solo
-comparte un nombre, se muestra sin enlace. Los mensajes propios no llevan esa línea.
+La primera línea lleva solo el nombre del canal o de la persona, nunca un enlace. Los enlaces
+que ya vengan en el texto original se conservan. Los mensajes propios no llevan esa línea.
 `/origen texto` activa la atribución y `/origen off` la oculta. Los modos antiguos `auto`
 y `reenvio` pasan a `texto` automáticamente. No hace falta vaciar la cola.
 
@@ -184,6 +184,16 @@ intactos. Con `/forwardmode copy`, firmas activas y permiso *Borrar mensajes*, e
 una copia firmada y después **borra el original**. Cambia el ID del mensaje y no se conservan
 sus reacciones ni comentarios. No sustituye álbumes, mensajes protegidos ni mensajes con botones.
 Para evitar estos límites, reenvía al chat privado del bot.
+
+### Vista previa de los enlaces
+
+Los textos con enlace se publican con su vista previa grande y debajo del texto, aunque lleven
+firma o «👤 Vía» y aunque la hubieras quitado al enviarlos. Si hay varios enlaces, sale la que se
+veía en tu mensaje al bot; si no se veía ninguna, la del primero. El enlace de la firma nunca
+genera vista previa.
+
+Telegram no la muestra en fotos, vídeos ni álbumes, y el tamaño grande depende de cada web.
+Lo que publicas a mano en el canal conserva la vista previa que tú le pongas.
 
 ---
 

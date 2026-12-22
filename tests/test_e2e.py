@@ -138,6 +138,11 @@ def msg_update(message_id: int, text: str = "", photo: bool = False, group: str 
             message["entities"] = [
                 {"type": "bot_command", "offset": 0, "length": len(text.split()[0])}
             ]
+        elif "https://" in text:
+            inicio = text.index("https://")
+            message["entities"] = [
+                {"type": "url", "offset": inicio, "length": len(text[inicio:].split()[0])}
+            ]
     if group:
         message["media_group_id"] = group
     if reenviado_de:
@@ -294,9 +299,20 @@ async def main() -> int:
         await publisher.tick()
         assert not any(method == "forwardMessage" for method, _ in STATE.calls)
         sent = [data for method, data in STATE.calls if method == 'sendMessage' and data['chat_id'] == CHANNEL]
-        assert sent[-1]['text'] == ('👤 Vía <a href="https://t.me/canal_original">Canal Original</a>'
-                                    '\n\nPost de otro canal\n\nMi &amp; Canal')
-        print("  ok   publicado con autor enlazado, texto y firma")
+        assert sent[-1]['text'] == '👤 Vía Canal Original\n\nPost de otro canal\n\nMi &amp; Canal'
+        assert sent[-1]['link_preview_options'] == {"is_disabled": True}  # sin enlace propio
+        print("  ok   publicado con autor sin enlace, texto y firma")
+
+        # 9b) Con «Vía» y firma, la vista previa es la del enlace del post
+        await app.process_update(
+            msg_update(42, text="Mira https://youtu.be/abc hoy", bot=app.bot, reenviado_de="canal_original")
+        )
+        store.set_many({"last_publish_at": time.time() - 7200, "next_publish_at": 0})
+        await publisher.tick()
+        sent = [data for method, data in STATE.calls if method == 'sendMessage' and data['chat_id'] == CHANNEL]
+        assert "Mira https://youtu.be/abc hoy" in sent[-1]['text']
+        assert sent[-1]['link_preview_options'] == {"url": "https://youtu.be/abc", "prefer_large_media": True}
+        print("  ok   vista previa del enlace, también con «Vía» y firma")
 
         # 10) Álbum reenviado: sigue siendo álbum y lleva la línea «Vía …»
         store.clear_pending()
@@ -314,8 +330,7 @@ async def main() -> int:
         assert len(grupos) == antes_grupos + 1, "el álbum debe publicarse como álbum"
         primero = grupos[-1][1]["media"][0]
         caption = (primero.get("caption") if isinstance(primero, dict) else primero.caption) or ""
-        assert "Vía" in caption and "canal_original" in caption, caption
-        assert caption.endswith("fotos\n\nMi &amp; Canal")
+        assert caption == "👤 Vía Canal Original\n\nfotos\n\nMi &amp; Canal", caption
         assert not grupos[-1][1]["media"][1].get("caption")
         print("  ok   álbum reenviado: sigue siendo álbum y con «Vía …» en el pie")
 
@@ -336,6 +351,10 @@ async def main() -> int:
         await channel_post(CHANNEL, "Manual")
         assert STATE.calls[-1][0] == 'editMessageText', STATE.calls[-1]
         assert STATE.calls[-1][1]['text'] == 'Manual\n—\nMi &amp; Canal'
+        assert STATE.calls[-1][1]['link_preview_options'] == {"is_disabled": True}  # ni la de la firma
+        tarjeta = {"url": "https://youtu.be/abc", "show_above_text": True}
+        await channel_post(CHANNEL, "https://youtu.be/abc", link_preview_options=tarjeta)
+        assert STATE.calls[-1][1]['link_preview_options'] == tarjeta  # a mano, se respeta la tuya
         photo = [{"file_id": "f1", "file_unique_id": "u1", "width": 100, "height": 100}]
         await channel_post(CHANNEL, None, photo=photo)
         assert STATE.calls[-1][0] == 'editMessageCaption'
