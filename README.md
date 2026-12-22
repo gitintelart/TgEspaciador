@@ -192,6 +192,10 @@ firma o «👤 Vía» y aunque la hubieras quitado al enviarlos. Si hay varios e
 veía en tu mensaje al bot; si no se veía ninguna, la del primero. El enlace de la firma nunca
 genera vista previa.
 
+En los reenvíos tampoco la generan los enlaces al canal, grupo o persona de origen, ni las
+invitaciones (`t.me/+…`) que traiga el post de un canal o grupo. Se quedan en el texto, y si el
+post lleva otro enlace, sale la vista previa de ese.
+
 Telegram no la muestra en fotos, vídeos ni álbumes, y el tamaño grande depende de cada web.
 Lo que publicas a mano en el canal conserva la vista previa que tú le pongas.
 
