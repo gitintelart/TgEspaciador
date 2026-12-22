@@ -650,7 +650,7 @@ class Handlers:
             self.store.set("origin_mode", context.args[0].lower())
         await update.effective_message.reply_text(
             f"Origen: {self.store.get('origin_mode')}.\n"
-            "/origen texto — añade 👤 Vía con enlace si hay usuario público.\n"
+            "/origen texto — añade 👤 Vía y el nombre, sin enlace.\n"
             "/origen off — sin atribución. No se usa el reenvío clásico."
         )
 

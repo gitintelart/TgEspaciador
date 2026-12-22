@@ -383,21 +383,22 @@ def test_mensaje_normal_no_tiene_origen():
     assert origin_of(msg) is None
 
 
-def test_atribucion_con_y_sin_usuario():
+def test_atribucion_nunca_enlaza_al_origen():
     canal = {"type": "channel", "title": "Canal & Cía", "username": "canal_x", "message_id": 7}
-    txt = attribution_text(canal)
-    assert txt.startswith("👤 Vía ")
-    assert 'href="https://t.me/canal_x"' in txt
-    assert "Canal &amp; Cía" in txt  # escapado para HTML
+    assert attribution_text(canal) == "👤 Vía Canal &amp; Cía"  # escapado para HTML
 
     privado = {"type": "channel", "title": "Canal Privado", "username": None}
     assert attribution_text(privado) == "👤 Vía Canal Privado"
 
     usuario = {"type": "user", "title": "Ana", "username": "ana"}
-    assert 'href="https://t.me/ana"' in attribution_text(usuario)
+    assert attribution_text(usuario) == "👤 Vía Ana"
 
     oculto = {"type": "hidden_user", "title": "Alguien"}
-    assert attribution_text(oculto).startswith("👤 Vía ")
+    assert attribution_text(oculto) == "👤 Vía Alguien"
+
+    # Telegram enlazaría por su cuenta lo que lleva este nombre: el carácter invisible lo evita
+    ofertas = {"type": "channel", "title": "Ofertas @ofertas t.me/ofertas", "username": "ofertas"}
+    assert attribution_text(ofertas) == "👤 Vía Ofertas @\u2060ofertas t.\u2060me/ofertas"
 
     assert attribution_text(None) is None
 
@@ -446,7 +447,7 @@ def test_modo_reenvio_antiguo_publica_como_texto():
     }
     asyncio.run(publish_payload(bot, "@canal", payload, "reenvio"))
     assert [c[0] for c in bot.calls] == ["send_message"]
-    assert bot.calls[0][1]["text"] == '👤 Vía <a href="https://t.me/c">C</a>\n\nhola'
+    assert bot.calls[0][1]["text"] == "👤 Vía C\n\nhola"
 
 
 def test_modo_texto_publica_con_linea_de_origen():
@@ -484,7 +485,7 @@ def test_modo_auto_mensaje_suelto_copia():
     }
     asyncio.run(publish_payload(bot, "@canal", payload, "auto"))
     assert [c[0] for c in bot.calls] == ["send_photo"]
-    assert bot.calls[0][1]["caption"] == '👤 Vía <a href="https://t.me/c">C</a>'
+    assert bot.calls[0][1]["caption"] == "👤 Vía C"
 
 
 def test_sin_origen_nada_cambia():

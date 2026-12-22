@@ -296,13 +296,14 @@ def origin_of(message: Message) -> Optional[dict]:
 
 
 def attribution_text(origin: Optional[dict]) -> Optional[str]:
+    """Línea «👤 Vía Nombre», nunca con enlace al canal o usuario de origen."""
     if not origin:
         return None
-    title = escape(origin.get("title") or "un usuario")
-    username = origin.get("username")
-    if username:
-        return f'👤 Vía <a href="https://t.me/{escape(username)}">{title}</a>'
-    return f"👤 Vía {title}"
+    title = origin.get("title") or "un usuario"
+    # Si el nombre lleva «@canal» o «t.me/canal», Telegram lo enlazaría por su cuenta:
+    # se evita con un carácter invisible (U+2060) tras la arroba o el punto.
+    title = re.sub(r"([@.])\b", "\\1\u2060", title)
+    return f"👤 Vía {escape(title)}"
 
 
 def origin_label(origin: Optional[dict]) -> str:
@@ -332,10 +333,10 @@ def with_attribution(payload: dict, attr: Optional[str], signatures: Signatures 
         link = post["link"] if "link" in post else _link_in_html(post["text_html"])
         post["text_html"] = decorate(post["text_html"], MAX_TEXT, attr, signatures)
         if link:
-            # Sin la URL, Telegram usaría el primer enlace (el de «Vía») e ignoraría el tamaño
+            # Telegram ignora el tamaño si no se le indica la URL
             post["link_preview"] = LinkPreviewOptions(url=link, prefer_large_media=True)
         elif post["text_html"] != payload["text_html"]:
-            # Sin enlace propio, la firma o «Vía» no deben generar una tarjeta
+            # Sin enlace propio, el de la firma no debe generar una tarjeta
             post["link_preview"] = LinkPreviewOptions(is_disabled=True)
     elif items := post.get("items"):
         item = next((it for it in items if it.get("caption_html")), items[0])

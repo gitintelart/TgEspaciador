@@ -299,10 +299,9 @@ async def main() -> int:
         await publisher.tick()
         assert not any(method == "forwardMessage" for method, _ in STATE.calls)
         sent = [data for method, data in STATE.calls if method == 'sendMessage' and data['chat_id'] == CHANNEL]
-        assert sent[-1]['text'] == ('👤 Vía <a href="https://t.me/canal_original">Canal Original</a>'
-                                    '\n\nPost de otro canal\n\nMi &amp; Canal')
-        assert sent[-1]['link_preview_options'] == {"is_disabled": True}  # sin tarjeta del «Vía»
-        print("  ok   publicado con autor enlazado, texto y firma")
+        assert sent[-1]['text'] == '👤 Vía Canal Original\n\nPost de otro canal\n\nMi &amp; Canal'
+        assert sent[-1]['link_preview_options'] == {"is_disabled": True}  # sin enlace propio
+        print("  ok   publicado con autor sin enlace, texto y firma")
 
         # 9b) Con «Vía» y firma, la vista previa es la del enlace del post
         await app.process_update(
@@ -331,8 +330,7 @@ async def main() -> int:
         assert len(grupos) == antes_grupos + 1, "el álbum debe publicarse como álbum"
         primero = grupos[-1][1]["media"][0]
         caption = (primero.get("caption") if isinstance(primero, dict) else primero.caption) or ""
-        assert "Vía" in caption and "canal_original" in caption, caption
-        assert caption.endswith("fotos\n\nMi &amp; Canal")
+        assert caption == "👤 Vía Canal Original\n\nfotos\n\nMi &amp; Canal", caption
         assert not grupos[-1][1]["media"][1].get("caption")
         print("  ok   álbum reenviado: sigue siendo álbum y con «Vía …» en el pie")
 
