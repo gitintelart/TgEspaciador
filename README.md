@@ -185,6 +185,16 @@ una copia firmada y después **borra el original**. Cambia el ID del mensaje y n
 sus reacciones ni comentarios. No sustituye álbumes, mensajes protegidos ni mensajes con botones.
 Para evitar estos límites, reenvía al chat privado del bot.
 
+### Vista previa de los enlaces
+
+Los textos con enlace se publican con su vista previa grande y debajo del texto, aunque lleven
+firma o «👤 Vía» y aunque la hubieras quitado al enviarlos. Si hay varios enlaces, sale la que se
+veía en tu mensaje al bot; si no se veía ninguna, la del primero. Los enlaces de la firma y de
+«👤 Vía» nunca generan vista previa.
+
+Telegram no la muestra en fotos, vídeos ni álbumes, y el tamaño grande depende de cada web.
+Lo que publicas a mano en el canal conserva la vista previa que tú le pongas.
+
 ---
 
 ## 5. Cómo funciona por dentro

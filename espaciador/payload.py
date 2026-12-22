@@ -6,18 +6,22 @@ renderizados en HTML. Así el post se publica aunque el usuario borre el
 mensaje original.
 
 Formato del payload:
-    {"kind": "text",  "text_html": "...", "from_chat_id": 1, "message_ids": [1]}
+    {"kind": "text",  "text_html": "...", "link": "...", "from_chat_id": 1, "message_ids": [1]}
     {"kind": "media", "items": [{...}], "from_chat_id": 1, "message_ids": [1]}
     {"kind": "album", "items": [{...}, ...], "from_chat_id": 1, "message_ids": [...]}
 
 Cada item: {"media_type": "photo|video|...", "file_id": "...", "caption_html": "..."}
+
+`link` es el enlace del que sale la vista previa (null si no hay). Los posts
+encolados por versiones anteriores no lo llevan: se busca en su HTML al publicar.
 """
 
 from __future__ import annotations
 
 import copy
 import logging
-from html import escape
+import re
+from html import escape, unescape
 from typing import Iterable, Optional
 
 from telegram import (
@@ -25,7 +29,9 @@ from telegram import (
     InputMediaDocument,
     InputMediaPhoto,
     InputMediaVideo,
+    LinkPreviewOptions,
     Message,
+    MessageEntity,
 )
 from telegram.error import TelegramError
 
@@ -83,6 +89,32 @@ def _html_caption(message: Message) -> str:
     return escape(message.caption or "")
 
 
+def link_of(message: Message) -> Optional[str]:
+    """Enlace para la vista previa: el de la tarjeta del mensaje o, si no la lleva, el primero."""
+    options = message.link_preview_options
+    if options and options.url:
+        return options.url
+    links = message.parse_entities([MessageEntity.URL, MessageEntity.TEXT_LINK])
+    for entity, text in sorted(links.items(), key=lambda pair: pair[0].offset):
+        url = entity.url or text
+        if not re.match(r"\w+://", url) and re.search(r"[/?#]", url):
+            url = f"http://{url}"  # «youtu.be/abc»
+        # Como Telegram, se saltan los tg:// y los dominios sueltos («amazon.es»)
+        if url.lower().startswith(("http://", "https://")):
+            return url
+    return None
+
+
+def _link_in_html(html: str) -> Optional[str]:
+    """Primer enlace de un post antiguo, del que solo queda el HTML."""
+    found = re.search(
+        r'<a href="(https?://[^"]+)"|(https?://(?:\([^\s<()]*\)|[^\s<()])+)', html, re.IGNORECASE
+    )
+    if not found:
+        return None
+    return found[1] or unescape(found[2]).rstrip(".,;:!?…>\"'»”’")
+
+
 def detect_media_type(message: Message) -> Optional[str]:
     for attr, kind in _SINGLE_ATTRS:
         if getattr(message, attr, None):
@@ -115,6 +147,7 @@ def payload_from_text(message: Message) -> dict:
     payload = {
         "kind": "text",
         "text_html": text_html,
+        "link": link_of(message),
         "from_chat_id": message.chat_id,
         "message_ids": [message.message_id],
     }
@@ -296,9 +329,14 @@ def with_attribution(payload: dict, attr: Optional[str], signatures: Signatures 
     """Formatea una copia al publicar; nunca modifica la cola original."""
     post = copy.deepcopy(payload)
     if post["kind"] == "text":
+        link = post["link"] if "link" in post else _link_in_html(post["text_html"])
         post["text_html"] = decorate(post["text_html"], MAX_TEXT, attr, signatures)
-        if post["text_html"] != payload["text_html"]:
-            post["disable_preview"] = True
+        if link:
+            # Sin la URL, Telegram usaría el primer enlace (el de «Vía») e ignoraría el tamaño
+            post["link_preview"] = LinkPreviewOptions(url=link, prefer_large_media=True)
+        elif post["text_html"] != payload["text_html"]:
+            # Sin enlace propio, la firma o «Vía» no deben generar una tarjeta
+            post["link_preview"] = LinkPreviewOptions(is_disabled=True)
     elif items := post.get("items"):
         item = next((it for it in items if it.get("caption_html")), items[0])
         if item["media_type"] not in ("sticker", "video_note"):
@@ -320,7 +358,7 @@ async def send_payload(bot, chat_id: str | int, payload: dict) -> list[int]:
         sent = await bot.send_message(
             chat_id=chat_id,
             text=payload["text_html"],
-            disable_web_page_preview=payload.get("disable_preview"),
+            link_preview_options=payload.get("link_preview"),
             parse_mode="HTML",
         )
         return [sent.message_id]
