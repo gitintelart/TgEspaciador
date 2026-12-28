@@ -215,6 +215,52 @@ class Store:
             self._conn.commit()
             return cur.rowcount > 0
 
+    def _renumber_pending(self, ordered_ids: list[int]) -> None:
+        """Reescribe las priorities para que el orden `ordered_ids` (cabeza->cola) se respete."""
+        n = len(ordered_ids)
+        with self._lock:
+            self._conn.executemany(
+                "UPDATE queue SET priority=? WHERE id=? AND status=?",
+                [(n - i, rid, PENDING) for i, rid in enumerate(ordered_ids)],
+            )
+            self._conn.commit()
+
+    def _pending_ordered_ids(self) -> list[int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM queue WHERE status=? ORDER BY priority DESC, id ASC",
+                (PENDING,),
+            ).fetchall()
+        return [r["id"] for r in rows]
+
+    def move_up(self, item_id: int) -> bool:
+        """Sube el post un puesto en la cola (intercambia con el de arriba)."""
+        with self._lock:
+            ids = self._pending_ordered_ids()
+            try:
+                idx = ids.index(item_id)
+            except ValueError:
+                return False
+            if idx <= 0:
+                return False
+            ids[idx - 1], ids[idx] = ids[idx], ids[idx - 1]
+            self._renumber_pending(ids)
+            return True
+
+    def move_down(self, item_id: int) -> bool:
+        """Baja el post un puesto en la cola (intercambia con el de abajo)."""
+        with self._lock:
+            ids = self._pending_ordered_ids()
+            try:
+                idx = ids.index(item_id)
+            except ValueError:
+                return False
+            if idx >= len(ids) - 1:
+                return False
+            ids[idx], ids[idx + 1] = ids[idx + 1], ids[idx]
+            self._renumber_pending(ids)
+            return True
+
     def mark_published(self, item_id: int, published_at: float, message_ids: list[int]) -> None:
         with self._lock:
             self._conn.execute(

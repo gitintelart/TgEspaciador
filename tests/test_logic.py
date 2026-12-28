@@ -286,6 +286,39 @@ def test_priority_order():
         store.close()
 
 
+def test_move_up_down_one_position():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        a = store.enqueue({"kind": "text", "text_html": "A"}, "A")
+        b = store.enqueue({"kind": "text", "text_html": "B"}, "B")
+        c = store.enqueue({"kind": "text", "text_html": "C"}, "C")
+
+        def order():
+            return [r["id"] for r in store.pending()]
+
+        assert order() == [a, b, c]
+
+        # B sube un puesto (intercambia con A)
+        assert store.move_up(b)
+        assert order() == [b, a, c]
+
+        # B baja un puesto (intercambia con A de nuevo)
+        assert store.move_down(b)
+        assert order() == [a, b, c]
+
+        # C sube dos veces hasta la cabeza
+        assert store.move_up(c)
+        assert order() == [a, c, b]
+        assert store.move_up(c)
+        assert order() == [c, a, b]
+
+        # En los extremos no se mueve y devuelve False
+        assert not store.move_up(c)
+        assert not store.move_down(b)
+        assert order() == [c, a, b]
+        store.close()
+
+
 def test_album_publishes_as_media_group():
     with tempfile.TemporaryDirectory() as tmp:
         store, pub, bot = _publisher(tmp)

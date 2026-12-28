@@ -157,6 +157,9 @@ class Handlers:
                 InlineKeyboardButton("👁 Ver", callback_data=f"ver:{item_id}"),
                 InlineKeyboardButton("⬆️ Prioridad", callback_data=f"prio:{item_id}"),
                 InlineKeyboardButton("🗑 Borrar", callback_data=f"del:{item_id}"),
+            ], [
+                InlineKeyboardButton("⬆️", callback_data=f"up:{item_id}"),
+                InlineKeyboardButton("⬇️", callback_data=f"down:{item_id}"),
             ]]
         )
 
@@ -853,6 +856,16 @@ class Handlers:
             await query.edit_message_text(
                 f"⬆️ #{item_id} al principio de la cola.\n⏭ Tocaría: {self._next_line()}"
             )
+        elif action == "up":
+            if self.store.move_up(item_id):
+                await query.edit_message_text(
+                    f"⬆️ #{item_id} subido un puesto.\n⏭ Tocaría: {self._next_line()}"
+                )
+        elif action == "down":
+            if self.store.move_down(item_id):
+                await query.edit_message_text(
+                    f"⬇️ #{item_id} bajado un puesto.\n⏭ Tocaría: {self._next_line()}"
+                )
 
     # ==================================================================
     # Helpers
