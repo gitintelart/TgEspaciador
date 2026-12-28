@@ -26,16 +26,41 @@ ADMIN = 424242
 class FakeMessage:
     def __init__(self, recorder: list) -> None:
         self.recorder = recorder
+        # Atributos mínimos para que payload.validate / payload_from_message funcionen.
+        self.text = "texto de prueba"
+        self.caption = None
+        self.text_html = None
+        self.caption_html = None
+        self.photo = None
+        self.video = None
+        self.animation = None
+        self.document = None
+        self.audio = None
+        self.voice = None
+        self.video_note = None
+        self.sticker = None
+        self.link_preview_options = None
+        self.chat_id = 1
+        self.message_id = 1
+        self.media_group_id = None
+        self.forward_origin = None
+        self.forward_from_chat = None
+        self.forward_from = None
+        self.forward_sender_name = None
 
     async def reply_text(self, text, **kwargs):
         self.recorder.append(("reply", text, kwargs))
         return SimpleNamespace(message_id=1)
+
+    def parse_entities(self, *types):
+        return {}
 
 
 class FakeBot:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
         self.id = 777000
+        self.channel_admins: set[int] = set()
 
     async def send_message(self, **kwargs):
         self.calls.append(("send_message", kwargs))
@@ -45,7 +70,8 @@ class FakeBot:
         return SimpleNamespace(id=-100123, type="channel", username="canal", title="Canal")
 
     async def get_chat_member(self, chat_id, user_id):
-        return SimpleNamespace(status="administrator", can_post_messages=True)
+        status = "administrator" if (user_id == self.id or user_id in self.channel_admins) else "member"
+        return SimpleNamespace(status=status, can_post_messages=True)
 
     async def delete_message(self, **kwargs):
         self.calls.append(("delete_message", kwargs))
@@ -256,6 +282,45 @@ def test_no_admin_es_rechazado():
         rec: list = []
         _run(h.cmd_estado(_update(rec, user_id=999), _ctx()))
         assert "autorizado" in rec[-1][1]
+        store.close()
+
+
+def test_admin_canal_encola_y_usa_botones_pero_no_publicar_ya():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, h = _setup(tmp)
+        cana = 555555
+        # El mismo bot para todo el test, con `cana` como admin del canal destino.
+        pub.bot.channel_admins = {cana}
+        ctx = SimpleNamespace(args=[], bot=pub.bot)
+
+        # 1) Un admin del canal (NO en ADMIN_IDS) puede encolar contenido.
+        rec: list = []
+        _run(h.on_text_content(_update(rec, user_id=cana), ctx))
+        assert store.count_pending() == 1
+
+        # 2) Ese admin del canal también puede usar botones por post (Borrar).
+        item_id = store.next_item()["id"]
+        q = FakeQuery()
+        q.data = f"del:{item_id}"
+        up = _update(rec, user_id=cana)
+        up.callback_query = q
+        _run(h.on_callback(up, ctx))
+        assert store.count_pending() == 0
+
+        # 3) Pero "pub" (Publicar ahora) sigue siendo solo de ADMIN_IDS.
+        store.enqueue({"kind": "text", "text_html": "otro"}, "otro")
+        q2 = FakeQuery()
+        q2.data = "pub:yes"
+        up2 = _update(rec, user_id=cana)
+        up2.callback_query = q2
+        _run(h.on_callback(up2, ctx))
+        assert store.count_pending() == 1, "pub debe seguir siendo solo de ADMIN_IDS"
+
+        # 4) Un usuario que no es ni admin configurado ni admin del canal no encola.
+        rec2: list = []
+        _run(h.on_text_content(_update(rec2, user_id=999), ctx))
+        assert store.count_pending() == 1
+        assert "autorizado" in rec2[-1][1]
         store.close()
 
 

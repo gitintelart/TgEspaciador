@@ -128,6 +128,19 @@ class Handlers:
         user = update.effective_user
         return bool(user and self.cfg.admin_ids and user.id in self.cfg.admin_ids)
 
+    async def _is_channel_admin(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+        """True si el usuario es administrador (o creador) del canal destino configurado."""
+        user = update.effective_user
+        target = self.store.get("channel")
+        if not user or not target:
+            return False
+        try:
+            member = await context.bot.get_chat_member(target, user.id)
+        except TelegramError as exc:
+            log.debug("No pude comprobar si %s es admin del canal %s: %s", user.id, target, exc)
+            return False
+        return getattr(member, "status", "") in {"administrator", "creator"}
+
     def _interval(self) -> int:
         return self.pub.interval()
 
@@ -181,7 +194,8 @@ class Handlers:
     # Entrada de contenido
     # ==================================================================
     async def on_text_content(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not self._is_admin(update):
+        # Puede encolar contenido un admin configurado (ADMIN_IDS) o un admin del canal destino.
+        if not self._is_admin(update) and not await self._is_channel_admin(update, context):
             user = update.effective_user
             await update.effective_message.reply_text(
                 "⛔️ No estás autorizado.\n"
@@ -807,23 +821,31 @@ class Handlers:
         query = update.callback_query
         if query is None:
             return
-        if not self._is_admin(update):
+        action, _, arg = (query.data or "").partition(":")
+        is_admin = self._is_admin(update)
+
+        # "pub" (Publicar ahora) sigue siendo solo de ADMIN_IDS.
+        if action == "pub":
+            if not is_admin:
+                await query.answer("No autorizado", show_alert=True)
+                return
+            await query.answer()
+            if arg == "yes":
+                ok, msg = await self.pub.publish_now()
+                await query.edit_message_text(
+                    ("✅ " if ok else "⚠️ ") + msg,
+                    reply_markup=None,
+                )
+            else:
+                await self.pub.tick()
+                await query.edit_message_text("❌ Cancelado.", reply_markup=None)
+            return
+
+        # Acciones por post (Ver/Borrar/Prioridad/Flechas): ADMIN_IDS o admin del canal.
+        if not is_admin and not await self._is_channel_admin(update, context):
             await query.answer("No autorizado", show_alert=True)
             return
-        action, _, arg = (query.data or "").partition(":")
         await query.answer()
-
-        if action == "pub" and arg == "yes":
-            ok, msg = await self.pub.publish_now()
-            await query.edit_message_text(
-                ("✅ " if ok else "⚠️ ") + msg,
-                reply_markup=None,
-            )
-            return
-        if action == "pub":
-            await self.pub.tick()
-            await query.edit_message_text("❌ Cancelado.", reply_markup=None)
-            return
 
         try:
             item_id = int(arg)
