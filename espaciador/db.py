@@ -233,6 +233,14 @@ class Store:
             ).fetchall()
         return [r["id"] for r in rows]
 
+    def position(self, item_id: int) -> Optional[tuple[int, int]]:
+        """Posición (empezando en 1) y total de posts pendientes, o None si no está en cola."""
+        ids = self._pending_ordered_ids()
+        try:
+            return ids.index(item_id) + 1, len(ids)
+        except ValueError:
+            return None
+
     def move_up(self, item_id: int) -> bool:
         """Sube el post un puesto en la cola (intercambia con el de arriba)."""
         with self._lock:

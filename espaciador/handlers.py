@@ -21,7 +21,7 @@ try:  # PTB >= 20.7 renombró ChatMember a ChatMemberMember/ChatMemberAdministra
 except ImportError:  # pragma: no cover
     ChatMemberAdministrator = ChatMemberOwner = ()  # type: ignore
 from telegram.constants import ChatType, ParseMode
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from .db import Store
@@ -175,6 +175,15 @@ class Handlers:
                 InlineKeyboardButton("⬇️", callback_data=f"down:{item_id}"),
             ]]
         )
+
+    async def _edit_item_message(self, query, item_id: int, text: str) -> None:
+        """Edita el texto conservando el teclado del post (editMessageText lo quita si se omite)."""
+        try:
+            await query.edit_message_text(text, reply_markup=self._item_keyboard(item_id))
+        except BadRequest as exc:
+            # Pulsar dos veces la misma acción puede no cambiar ni texto ni teclado.
+            if "Message is not modified" not in str(exc):
+                raise
 
     def _next_line(self, now: Optional[float] = None) -> str:
         now = now if now is not None else time.time()
@@ -871,23 +880,27 @@ class Handlers:
         elif action == "del":
             self.store.delete(item_id)
             await query.edit_message_text(
-                f"🗑 Borrado #{item_id}. Quedan {self.store.count_pending()} pendientes."
+                f"🗑 Borrado #{item_id}. Quedan {self.store.count_pending()} pendientes.",
+                reply_markup=None,
             )
-        elif action == "prio":
-            self.store.bump_priority(item_id)
-            await query.edit_message_text(
-                f"⬆️ #{item_id} al principio de la cola.\n⏭ Tocaría: {self._next_line()}"
+        elif action in {"prio", "up", "down"}:
+            moved = {
+                "prio": self.store.bump_priority,
+                "up": self.store.move_up,
+                "down": self.store.move_down,
+            }[action](item_id)
+            if not moved:
+                return
+            labels = {
+                "prio": f"⬆️ #{item_id} al principio de la cola",
+                "up": f"⬆️ #{item_id} subido un puesto",
+                "down": f"⬇️ #{item_id} bajado un puesto",
+            }
+            pos = self.store.position(item_id)
+            where = f" (posición {pos[0]} de {pos[1]})" if pos else ""
+            await self._edit_item_message(
+                query, item_id, f"{labels[action]}{where}.\n⏭ Tocaría: {self._next_line()}"
             )
-        elif action == "up":
-            if self.store.move_up(item_id):
-                await query.edit_message_text(
-                    f"⬆️ #{item_id} subido un puesto.\n⏭ Tocaría: {self._next_line()}"
-                )
-        elif action == "down":
-            if self.store.move_down(item_id):
-                await query.edit_message_text(
-                    f"⬇️ #{item_id} bajado un puesto.\n⏭ Tocaría: {self._next_line()}"
-                )
 
     # ==================================================================
     # Helpers

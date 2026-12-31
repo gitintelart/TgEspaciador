@@ -15,6 +15,8 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from telegram.error import BadRequest  # noqa: E402
+
 from espaciador.db import Store  # noqa: E402
 from espaciador.handlers import Handlers  # noqa: E402
 from espaciador.publisher import Publisher  # noqa: E402
@@ -79,8 +81,12 @@ class FakeBot:
 
 
 class FakeQuery:
-    def __init__(self) -> None:
+    def __init__(self, estado: Optional[dict] = None) -> None:
+        # `estado` puede compartirse entre callbacks sobre el mismo mensaje.
+        self.estado: dict = estado if estado is not None else {}
         self.editado = None
+        self.edit_kwargs: dict = {}
+        self.ediciones = 0
         self.answered = False
         self.data = ""
         self.message = SimpleNamespace(reply_text=self._reply)
@@ -89,7 +95,15 @@ class FakeQuery:
         self.answered = True
 
     async def edit_message_text(self, text, **kwargs):
+        # Imita a Telegram: si no cambian ni texto ni teclado, devuelve BadRequest.
+        markup = str(kwargs.get("reply_markup"))
+        if "texto" in self.estado and (text, markup) == (self.estado["texto"], self.estado["markup"]):
+            raise BadRequest("Message is not modified")
+        self.estado["texto"] = text
+        self.estado["markup"] = markup
         self.editado = text
+        self.edit_kwargs = kwargs
+        self.ediciones += 1
 
     async def _reply(self, text, **kwargs):
         self.editado = text
@@ -321,6 +335,71 @@ def test_admin_canal_encola_y_usa_botones_pero_no_publicar_ya():
         _run(h.on_text_content(_update(rec2, user_id=999), ctx))
         assert store.count_pending() == 1
         assert "autorizado" in rec2[-1][1]
+        store.close()
+
+
+def test_botones_de_reordenacion_sobreviven_a_flechas_y_prioridad():
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, h = _setup(tmp)
+        a = store.enqueue({"kind": "text", "text_html": "A"}, "A")
+        b = store.enqueue({"kind": "text", "text_html": "B"}, "B")
+        c = store.enqueue({"kind": "text", "text_html": "C"}, "C")
+        rec: list = []
+        estado_mensaje: dict = {}
+
+        def disparar(data):
+            q = FakeQuery(estado_mensaje)
+            q.data = data
+            up = _update(rec)
+            up.callback_query = q
+            _run(h.on_callback(up, _ctx()))
+            return q
+
+        def botones(q):
+            markup = q.edit_kwargs.get("reply_markup")
+            assert markup is not None, "el teclado no debe desaparecer"
+            return [btn.callback_data for row in markup.inline_keyboard for btn in row]
+
+        esperados = [f"ver:{a}", f"prio:{a}", f"del:{a}", f"up:{a}", f"down:{a}"]
+
+        # Bajar dos veces seguidas sobre el mismo mensaje
+        q = disparar(f"down:{a}")
+        assert botones(q) == esperados
+        assert "posición 2 de 3" in q.editado
+        assert [r["id"] for r in store.pending()] == [b, a, c]
+
+        q = disparar(f"down:{a}")
+        assert botones(q) == esperados
+        assert "posición 3 de 3" in q.editado
+        assert [r["id"] for r in store.pending()] == [b, c, a]
+
+        # En el último puesto, ⬇️ no hace nada (sin error ni edición)
+        q = disparar(f"down:{a}")
+        assert q.ediciones == 0
+        assert [r["id"] for r in store.pending()] == [b, c, a]
+
+        # Subir y luego mandar al principio conservando el teclado
+        q = disparar(f"up:{a}")
+        assert botones(q) == esperados
+        assert "posición 2 de 3" in q.editado
+
+        q = disparar(f"prio:{a}")
+        assert botones(q) == esperados
+        assert "posición 1 de 3" in q.editado
+        assert [r["id"] for r in store.pending()] == [a, b, c]
+
+        # Repetir «Prioridad» no rompe aunque Telegram diga "Message is not modified"
+        q = disparar(f"prio:{a}")
+        assert q.ediciones == 0
+
+        # En el primer puesto, ⬆️ no hace nada
+        q = disparar(f"up:{a}")
+        assert q.ediciones == 0
+
+        # Borrar sí elimina el teclado porque el post ya no existe
+        q = disparar(f"del:{a}")
+        assert q.edit_kwargs.get("reply_markup") is None
+        assert [r["id"] for r in store.pending()] == [b, c]
         store.close()
 
 
