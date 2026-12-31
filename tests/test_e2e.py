@@ -394,6 +394,40 @@ async def main() -> int:
         assert json.loads(store.get('footers')) == []
         print("  ok   firmas, separador, canal manual, pausas y duplicados")
 
+        # 12) Las flechas de reordenación conservan el teclado al editar el mensaje
+        store.clear_pending()
+        x = store.enqueue({"kind": "text", "text_html": "X"}, "X")
+        y = store.enqueue({"kind": "text", "text_html": "Y"}, "Y")
+        antes = len(STATE.calls)
+        cb = Update.de_json(
+            {
+                "update_id": 70,
+                "callback_query": {
+                    "id": "cb-down",
+                    "from": {"id": ADMIN, "is_bot": False, "first_name": "Admin"},
+                    "chat_instance": "1",
+                    "data": f"down:{x}",
+                    "message": {
+                        "message_id": 778,
+                        "date": int(time.time()),
+                        "chat": {"id": ADMIN, "type": "private"},
+                        "text": "confirmación",
+                    },
+                },
+            },
+            bot=app.bot,
+        )
+        await app.process_update(cb)
+        edits = [c[1] for c in STATE.calls[antes:] if c[0] == "editMessageText"]
+        assert edits, "debe editarse el mensaje de confirmación"
+        markup = edits[0].get("reply_markup")
+        assert markup and all(
+            data in str(markup) for data in (f"ver:{x}", f"prio:{x}", f"del:{x}", f"up:{x}", f"down:{x}")
+        ), markup
+        assert "posición 2 de 2" in edits[0]["text"], edits[0]
+        assert [r["id"] for r in store.pending()] == [y, x]
+        print("  ok   ⬇️ conserva los botones en editMessageText")
+
         await app.stop()
         await app.shutdown()
     srv.shutdown()

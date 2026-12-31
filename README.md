@@ -139,7 +139,20 @@ Los valores de `.env` solo siembran la BD **la primera vez**; luego manda la BD 
 | `/id` | Tu ID, el del chat y el canal configurado (no requiere ser admin) |
 | `/ayuda` | Recordatorio de todo |
 
-Los mensajes de confirmación de cada post encolado llevan botones **👁 Ver · ⬆️ Prioridad · 🗑 Borrar**.
+### Botones de cada post
+
+Los mensajes de confirmación de cada post encolado (y los que abre «👁 Ver») llevan una fila
+**👁 Ver · ⬆️ Prioridad · 🗑 Borrar** y otra con las flechas **⬆️ · ⬇️**:
+
+- **⬆️ / ⬇️** suben o bajan el post **un puesto** y muestran su posición actual (p. ej.
+  «posición 2 de 5»). El teclado se conserva tras cada pulsación, así que puedes moverlo
+  varios puestos seguidos sin que los botones desaparezcan. Si ya está el primero o el
+  último, la flecha correspondiente no hace nada.
+- **⬆️ Prioridad** envía el post al principio de la cola y también conserva los botones.
+- **🗑 Borrar** quita el post de la cola y retira los botones del mensaje.
+
+Estos botones pueden usarlos los administradores de `ADMIN_IDS` y los administradores del
+canal destino; `/publicar_ya` sigue siendo solo para `ADMIN_IDS`.
 
 ### Origen de los reenvíos y firmas
 
@@ -274,7 +287,8 @@ bash tests/run_all.sh            # las tres
 
 `test_e2e.py` levanta un servidor HTTP que imita la Bot API y mete `Update` reales en la
 aplicación: comprueba el encolado, el álbum como media group, que no publica antes de tiempo,
-`/publicar_ya` con callback y la ventana nocturna.
+`/publicar_ya` con callback, la ventana nocturna y que las flechas ⬆️⬇️ conservan el teclado
+al editar el mensaje.
 
 ---
 
@@ -301,7 +315,7 @@ aplicación: comprueba el encolado, el álbum como media group, que no publica a
 - **Fusionar mensajes seguidos**: si mandas texto + foto en <5 s, unirlos en un post con pie.
 - **Editar antes de publicar**: guardar el `message_id` y usar `editMessageText` sobre el original.
 - **Borrar el original del chat privado** tras publicar, para que no se llene.
-- **Botones de reordenar** con drag&drop simulado (⬆️⬇️ por item).
+- **Reordenar arrastrando y soltando**: por ahora se hace a pulsos con ⬆️⬇️.
 - **Vista previa**: publicar en un canal privado de pruebas antes del canal real.
 
 ---
