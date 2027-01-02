@@ -234,6 +234,11 @@ class Handlers:
             return
 
         item_id = self.store.enqueue(payload, preview_of(payload))
+        if item_id is None:
+            await message.reply_text(
+                "ℹ️ Este mensaje ya estaba registrado; no se ha creado un post duplicado."
+            )
+            return
         await self._confirm(message, item_id, preview_of(payload))
 
     async def flush_albums_job(self, _context=None) -> None:
@@ -252,6 +257,11 @@ class Handlers:
                 await messages[-1].reply_text(f"No sé publicar este álbum: {exc}")
                 continue
             item_id = self.store.enqueue(payload, preview_of(payload))
+            if item_id is None:
+                await messages[-1].reply_text(
+                    "ℹ️ Este álbum ya estaba registrado; no se ha creado un post duplicado."
+                )
+                continue
             await self._confirm(messages[-1], item_id, preview_of(payload))
 
     async def _confirm(self, message: Message, item_id: int, preview: str) -> None:

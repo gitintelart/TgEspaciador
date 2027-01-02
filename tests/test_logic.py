@@ -136,13 +136,34 @@ def _fake_photo_message(message_id: int, chat_id: int = 1, caption: str = ""):
 
 def test_album_is_one_post():
     msgs = [_fake_photo_message(i, caption="hola" if i == 1 else "") for i in (3, 1, 2)]
+    for message in msgs:
+        message.media_group_id = "album-1"
     payload = payload_from_album(msgs)
+    assert payload["media_group_id"] == "album-1"
     assert payload["kind"] == "album"
     assert len(payload["items"]) == 3
     assert payload["items"][0]["file_id"] == "file-1"  # ordenado por message_id
     assert payload["items"][0]["caption_html"] == "hola"
     assert payload["message_ids"] == [1, 2, 3]
     assert "3" in preview_of(payload)
+
+
+def test_album_dedup_uses_media_group_id():
+    """El mismo álbum no se duplica aunque llegue con un subconjunto de mensajes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Store(Path(tmp) / "albums.db")
+        try:
+            payload = {
+                "kind": "album",
+                "from_chat_id": 1,
+                "message_ids": [1, 2],
+                "media_group_id": "album-1",
+            }
+            assert store.enqueue(payload, "álbum") is not None
+            assert store.enqueue({**payload, "message_ids": [1]}, "álbum") is None
+            assert store.count_pending() == 1
+        finally:
+            store.close()
 
 
 class FakeBot:
@@ -197,6 +218,105 @@ def test_queue_empty_does_nothing():
         asyncio.run(pub.tick())
         assert bot.calls == []
         store.close()
+
+
+def test_same_telegram_message_is_enqueued_once():
+    """El mismo update no puede crear dos posts, ni entre conexiones."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "shared.db"
+        stores = [Store(path), Store(path)]
+        try:
+            payload = {
+                "kind": "text",
+                "text_html": "MISMO CONTENIDO",
+                "from_chat_id": 4242,
+                "message_ids": [77],
+            }
+            first_id = stores[0].enqueue(payload, "MISMO")
+            assert first_id is not None
+            assert stores[1].enqueue(payload, "MISMO") is None
+            assert stores[0].count_pending() == 1
+
+            # Un mensaje distinto, aunque tenga el mismo texto, sí se encola.
+            other = {**payload, "message_ids": [78]}
+            assert stores[1].enqueue(other, "OTRO") is not None
+            assert stores[0].count_pending() == 2
+
+            # La huella del update también permanece si se borra la fila.
+            assert stores[0].delete(first_id)
+            assert stores[1].enqueue(payload, "MISMO") is None
+            assert stores[0].count_pending() == 1
+        finally:
+            for store in stores:
+                store.close()
+
+
+def test_existing_duplicate_rows_publish_only_once():
+    """Una cola legacy con dos filas del mismo mensaje no se publica dos veces."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        try:
+            payload = {
+                "kind": "text",
+                "text_html": "MISMO CONTENIDO",
+                "from_chat_id": 4242,
+                "message_ids": [77],
+            }
+            # Simula filas creadas antes de la deduplicación, sin source_key.
+            for _ in range(2):
+                store._conn.execute(
+                    "INSERT INTO queue(created_at, payload, preview, status) "
+                    "VALUES(?, ?, ?, ?)",
+                    (time.time(), json.dumps(payload), "MISMO", "pending"),
+                )
+            store._conn.commit()
+            store.set_many({"last_publish_at": 0, "next_publish_at": 0})
+
+            asyncio.run(pub.tick())
+            assert len(bot.calls) == 1, bot.calls
+            assert store.item(1)["status"] == "published"
+            assert store.item(2)["status"] == "cancelled"
+            assert store.count_pending() == 0
+
+            store.set("next_publish_at", 0)
+            asyncio.run(pub.tick())
+            assert len(bot.calls) == 1
+        finally:
+            store.close()
+
+
+def test_ambiguous_legacy_duplicate_is_not_published_again():
+    """Un error ambiguo también frena otra fila del mismo mensaje origen."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        try:
+            payload = {
+                "kind": "text",
+                "text_html": "MISMO CONTENIDO",
+                "from_chat_id": 4242,
+                "message_ids": [77],
+            }
+            for status in ("error", "pending"):
+                store._conn.execute(
+                    "INSERT INTO queue(created_at, payload, preview, status, source_key, "
+                    "send_started_at) VALUES(?, ?, ?, ?, ?, ?)",
+                    (
+                        time.time(), json.dumps(payload), "MISMO", status,
+                        "4242:77", time.time() - 400 if status == "error" else None,
+                    ),
+                )
+            store._conn.commit()
+            store.set_many({"last_publish_at": 0, "next_publish_at": 0})
+
+            asyncio.run(pub.tick())
+            assert bot.calls == []
+            assert store.item(1)["status"] == "error"
+            # La cola se detiene antes de publicar; el reclamo cancela la copia.
+            assert store.item(2)["status"] == "pending"
+            assert store.claim_item(2) is None
+            assert store.item(2)["status"] == "cancelled"
+        finally:
+            store.close()
 
 
 def test_publishes_when_gap_already_passed():
@@ -360,6 +480,267 @@ def test_error_does_not_loop_forever():
         assert store.count_pending() == 1, "el post sigue en cola"
         assert store.get_float("retry_after_at") > time.time(), "debe haber cooldown"
         store.close()
+
+
+def test_bad_request_consumes_item_attempts():
+    """BadRequest no debe confundirse con una caída de red en PTB 21.11."""
+    from telegram.error import BadRequest
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        calls = []
+
+        async def bad_request(**kwargs):
+            calls.append(kwargs)
+            raise BadRequest("Bad Request: photo too large")
+
+        bot.send_message = bad_request
+        try:
+            item_id = store.enqueue({"kind": "text", "text_html": "foto"}, "foto")
+            store.set_many({"last_publish_at": 0, "next_publish_at": 0})
+
+            async def run():
+                await pub.tick()
+                first = store.item(item_id)
+                assert first["attempts"] == 1, dict(first)
+                assert 25 < store.get_float("retry_after_at") - time.time() <= 30
+                store.set("retry_after_at", 0)
+                await pub.tick()
+                store.set("retry_after_at", 0)
+                await pub.tick()
+
+            asyncio.run(run())
+            final = store.item(item_id)
+            assert len(calls) == 3
+            assert final["attempts"] == 3
+            assert final["status"] == "error"
+        finally:
+            store.close()
+
+
+def test_concurrent_instances_publish_only_once():
+    """Dos procesos no pueden enviar el mismo pending antes de que se confirme."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "shared.db"
+        stores = [Store(path), Store(path)]
+        bots = [FakeBot(), FakeBot()]
+        publishers = [Publisher(store, bot, []) for store, bot in zip(stores, bots)]
+        try:
+            for store in stores:
+                store.set("channel", "@canal_prueba")
+                store.set_many({"night_enabled": "0", "last_publish_at": 0, "next_publish_at": 0})
+            item_id = stores[0].enqueue(
+                {"kind": "media", "items": [{"media_type": "photo", "file_id": "same", "caption_html": ""}]},
+                "misma foto",
+            )
+            second_id = stores[0].enqueue(
+                {"kind": "media", "items": [{"media_type": "photo", "file_id": "other", "caption_html": ""}]},
+                "otra foto",
+            )
+
+            # Forza el solapamiento: el segundo tick llega mientras el primero
+            # todavía está esperando a Telegram.
+            original_send = bots[0].send_photo
+
+            async def slow_send(**kwargs):
+                await asyncio.sleep(0.05)
+                return await original_send(**kwargs)
+
+            bots[0].send_photo = slow_send
+
+            async def run():
+                await asyncio.gather(*(publisher.tick() for publisher in publishers))
+
+            asyncio.run(run())
+            assert sum(len(bot.calls) for bot in bots) == 1, [bot.calls for bot in bots]
+            assert stores[0].item(item_id)["status"] == "published"
+            assert stores[0].item(second_id)["status"] == "pending"
+        finally:
+            for store in stores:
+                store.close()
+
+
+def test_db_failure_after_send_does_not_retry_each_tick():
+    """Si Telegram ya respondió pero SQLite falla, no hay un reenvío por tick."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        try:
+            item_id = store.enqueue(
+                {"kind": "media", "items": [{"media_type": "photo", "file_id": "same", "caption_html": ""}]},
+                "misma foto",
+            )
+            store.set_many({"last_publish_at": 0, "next_publish_at": 0})
+
+            def fail_mark_published(*args):
+                raise RuntimeError("database is locked")
+
+            store.mark_published = fail_mark_published
+
+            async def run():
+                await pub.tick()
+                await pub.tick()
+                await pub.tick()
+
+            asyncio.run(run())
+            assert len(bot.calls) == 1, bot.calls
+            assert store.item(item_id)["status"] == "publishing"
+            assert store.get_float("next_publish_at") > time.time()
+        finally:
+            store.close()
+
+
+def test_stale_send_is_not_requeued_after_accepted_send():
+    """Un envío ambiguo no reaparece como pending al caducar el claim."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        try:
+            item_id = store.enqueue({"kind": "text", "text_html": "aceptado"}, "aceptado")
+            store.set_many({"last_publish_at": 0, "next_publish_at": 0})
+
+            def fail_mark_published(*args):
+                raise RuntimeError("database is locked")
+
+            store.mark_published = fail_mark_published
+            asyncio.run(pub.tick())
+            assert len(bot.calls) == 1
+            assert store.item(item_id)["status"] == "publishing"
+            assert store.item(item_id)["send_started_at"] is not None
+
+            # Simula que el proceso murió y que el claim ya es antiguo.
+            store._conn.execute(
+                "UPDATE queue SET claimed_at=? WHERE id=?", (time.time() - 301, item_id)
+            )
+            store._conn.commit()
+            store.set_many({"next_publish_at": 0, "retry_after_at": 0})
+            asyncio.run(pub.tick())
+
+            final = store.item(item_id)
+            assert len(bot.calls) == 1, bot.calls
+            assert final["status"] == "error"
+            assert "ambiguo" in final["error"]
+            assert store.count_pending() == 0
+        finally:
+            store.close()
+
+
+def test_failed_send_marker_does_not_call_telegram():
+    """Si no se puede dejar constancia, no se arriesga un envío sin rastro."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        try:
+            item_id = store.enqueue({"kind": "text", "text_html": "sin marca"}, "sin marca")
+            store.set_many({"last_publish_at": 0, "next_publish_at": 0})
+
+            def fail_mark(*args):
+                raise RuntimeError("database is locked")
+
+            store.mark_send_started = fail_mark
+            asyncio.run(pub.tick())
+            assert bot.calls == []
+            assert store.item(item_id)["status"] == "publishing"
+            assert store.item(item_id)["send_started_at"] is None
+
+            # La caída fue antes de llamar a Telegram: puede recuperarse.
+            store.mark_send_started = Store.mark_send_started.__get__(store)
+            store._conn.execute(
+                "UPDATE queue SET claimed_at=? WHERE id=?", (time.time() - 301, item_id)
+            )
+            store._conn.commit()
+            assert store.recover_stale_claims() == 1
+            assert store.item(item_id)["status"] == "pending"
+            assert bot.calls == []
+        finally:
+            store.close()
+
+
+def test_lease_kept_after_send_marker():
+    """Una marca posterior al claim debe prevalecer al caducarlo."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Store(Path(tmp) / "lease.db")
+        try:
+            item_id = store.enqueue({"kind": "text", "text_html": "lease"}, "lease")
+            item = store.claim_item(item_id)
+            assert item["send_started_at"] is None
+            assert store.mark_send_started(item_id, item["claim_token"])
+            before = store.item(item_id)["send_started_at"]
+            store._conn.execute(
+                "UPDATE queue SET claimed_at=? WHERE id=?", (before - 1, item_id)
+            )
+            store._conn.commit()
+            store._conn.execute(
+                "UPDATE queue SET claimed_at=? WHERE id=?", (time.time() - 301, item_id)
+            )
+            store._conn.commit()
+            assert store.recover_stale_claims() == 1
+            assert store.item(item_id)["status"] == "error"
+        finally:
+            store.close()
+
+
+def test_network_error_does_not_retry_ambiguously():
+    """Una pérdida de respuesta no autoriza a reenviar el mismo mensaje."""
+    from telegram.error import NetworkError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        calls = []
+
+        async def network_error(**kwargs):
+            calls.append(kwargs)
+            raise NetworkError("network")
+
+        bot.send_message = network_error
+        try:
+            item_id = store.enqueue({"kind": "text", "text_html": "red"}, "red")
+            second_id = store.enqueue(
+                {"kind": "text", "text_html": "red 2", "from_chat_id": 4242, "message_ids": [78]},
+                "red 2",
+            )
+            store.set_many({"last_publish_at": 0, "next_publish_at": 0})
+            asyncio.run(pub.tick())
+            row = store.item(item_id)
+            assert len(calls) == 1
+            assert row["status"] == "publishing"
+            assert row["send_started_at"] is not None
+
+            store.set_many({"next_publish_at": 0, "retry_after_at": 0})
+            asyncio.run(pub.tick())
+            assert len(calls) == 1
+            assert store.item(second_id)["status"] == "pending"
+            ok, _ = asyncio.run(pub.publish_now())
+            assert not ok
+            assert len(calls) == 1
+
+            store._conn.execute(
+                "UPDATE queue SET claimed_at=? WHERE id=?", (time.time() - 301, item_id)
+            )
+            store._conn.commit()
+            asyncio.run(pub.tick())
+            assert store.item(item_id)["status"] == "error"
+            assert store.item(second_id)["status"] == "pending"
+            assert len(calls) == 1
+        finally:
+            store.close()
+
+
+def test_stale_claim_is_recovered():
+    """Un proceso caído no deja la cola bloqueada para siempre."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store, pub, bot = _publisher(tmp)
+        try:
+            item_id = store.enqueue({"kind": "text", "text_html": "recuperado"}, "recuperado")
+            claimed = store.claim_item(item_id)
+            assert claimed is not None and claimed["status"] == "publishing"
+            store._conn.execute(
+                "UPDATE queue SET claimed_at=? WHERE id=?", (time.time() - 301, item_id)
+            )
+            store._conn.commit()
+            store.set_many({"last_publish_at": 0, "next_publish_at": 0})
+            asyncio.run(pub.tick())
+            assert len(bot.calls) == 1
+            assert store.item(item_id)["status"] == "published"
+        finally:
+            store.close()
 
 
 def test_cancel_last_requeues():

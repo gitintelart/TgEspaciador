@@ -196,6 +196,8 @@ def payload_from_message(message: Message) -> dict:
         "from_chat_id": message.chat_id,
         "message_ids": [message.message_id],
     }
+    if getattr(message, "media_group_id", None) is not None:
+        payload["media_group_id"] = message.media_group_id
     origin = origin_of(message)
     if origin:
         payload["origin"] = origin
@@ -214,6 +216,13 @@ def payload_from_album(messages: Iterable[Message]) -> dict:
         "from_chat_id": ordered[0].chat_id,
         "message_ids": [m.message_id for m in ordered],
     }
+    media_group_id = next(
+        (getattr(message, "media_group_id", None) for message in ordered
+         if getattr(message, "media_group_id", None) is not None),
+        None,
+    )
+    if media_group_id is not None:
+        payload["media_group_id"] = media_group_id
     origin = next((o for o in (origin_of(m) for m in ordered) if o), None)
     if origin:
         payload["origin"] = origin

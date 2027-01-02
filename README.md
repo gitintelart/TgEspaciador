@@ -255,18 +255,30 @@ Detalles de diseño que conviene conocer:
   ~2,5 s y se publican con `sendMediaGroup`, así que no se rompen ni ocupan varios huecos.
 - **El hueco se sortea al publicar**, no al encolar: `/estado` te dice exactamente cuál tocó y
   cuándo es el siguiente post. Cambiar `/intervalo` recalcula el hueco pendiente.
-- **Idempotencia**: el post se marca como publicado solo cuando Telegram responde 200. Si el
-  proceso cae a mitad, no se pierde nada.
+- **Un mensaje de Telegram = un post**: el encolado es idempotente por `chat_id` y
+  `message_ids`; si el mismo update llega a dos instancias, solo crea una fila. La huella se
+  conserva aunque se borre la cola. Si una base antigua ya tiene duplicados, el reclamo cancela
+  las filas pendientes repetidas y solo publica una.
+- **Sin duplicados por concurrencia**: un mutex global en SQLite serializa las instancias y,
+  antes de enviar, el post pasa atómicamente a `publishing`; solo una instancia puede reclamarlo.
+  Si el envío falla, vuelve a `pending`
+  con su cooldown. Si el proceso se cae antes de iniciar el envío, el reclamo antiguo se
+  recupera tras cinco minutos. Si ya se intentó llamar a Telegram, el reclamo ambiguo pasa a
+  `error` para revisión manual y no se reenvía automáticamente. Mientras haya un envío en curso
+  o ambiguo, la cola se detiene para no publicar el siguiente post a ciegas. Si Telegram respondió
+  pero no se puede guardar el estado en SQLite, el post queda en `publishing` hasta esa recuperación.
 - **Errores**: `429` → espera lo que diga Telegram; canal sin permisos → pausa de 10 min y aviso;
-  post roto → 3 intentos y se descarta avisando; red caída → reintento en 45 s.
+  post roto → 3 intentos y se descarta avisando. Una caída de red o timeout ambiguo conserva el
+  claim y pasa a revisión manual, en lugar de reintentarse y duplicar el mensaje.
 - Al arrancar borra cualquier webhook (polling y webhook no conviven) y te manda un mensaje de
   "arrancado" con el resumen.
 
 ### Base de datos
 
 ```sql
-queue(id, created_at, payload JSON, preview, status, priority, attempts, published_at, message_ids, error)
+queue(id, created_at, payload JSON, preview, status, priority, attempts, published_at, message_ids, error, claimed_at, claim_token, source_key, send_started_at)
 settings(key, value)
+source_messages(source_key PRIMARY KEY, queue_id)
 ```
 
 Backup: `sudo cp /opt/tg-espaciador/data/espaciador.db{,.bak}` (o `sqlite3 … ".backup"`).
