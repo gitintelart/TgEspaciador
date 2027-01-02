@@ -356,8 +356,14 @@ def origin_label(origin: Optional[dict]) -> str:
 
 def decorate(body: str, limit: int, attr: Optional[str], signatures: Signatures) -> str:
     if attr:
-        combined = f"{attr}\n\n{body}" if body else attr
-        if len(visible(combined)) <= limit:
+        if signatures.has_footer(body):
+            # Si el mensaje ya lleva firma, la atribución va inmediatamente
+            # antes de ella, no después ni al principio.
+            combined = signatures.insert_before_footer(body, attr)
+        else:
+            # La firma se añade después: queda contenido → Vía… → firma.
+            combined = f"{body}\n\n{attr}" if body else attr
+        if combined is not None and len(visible(combined)) <= limit:
             body = combined
         else:
             log.warning("No cabe la atribución; se conserva el contenido original")
