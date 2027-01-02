@@ -299,7 +299,7 @@ async def main() -> int:
         await publisher.tick()
         assert not any(method == "forwardMessage" for method, _ in STATE.calls)
         sent = [data for method, data in STATE.calls if method == 'sendMessage' and data['chat_id'] == CHANNEL]
-        assert sent[-1]['text'] == '👤 Vía Canal Original\n\nPost de otro canal\n\nMi &amp; Canal'
+        assert sent[-1]['text'] == 'Post de otro canal\n\n👤 Vía Canal Original\n\nMi &amp; Canal'
         assert sent[-1]['link_preview_options'] == {"is_disabled": True}  # sin enlace propio
         print("  ok   publicado con autor sin enlace, texto y firma")
 
@@ -341,7 +341,7 @@ async def main() -> int:
         assert len(grupos) == antes_grupos + 1, "el álbum debe publicarse como álbum"
         primero = grupos[-1][1]["media"][0]
         caption = (primero.get("caption") if isinstance(primero, dict) else primero.caption) or ""
-        assert caption == "👤 Vía Canal Original\n\nfotos\n\nMi &amp; Canal", caption
+        assert caption == "fotos\n\n👤 Vía Canal Original\n\nMi &amp; Canal", caption
         assert not grupos[-1][1]["media"][1].get("caption")
         print("  ok   álbum reenviado: sigue siendo álbum y con «Vía …» en el pie")
 
@@ -380,7 +380,7 @@ async def main() -> int:
         await app.process_update(msg_update(66, text="/forwardmode copy", bot=app.bot))
         await channel_post(CHANNEL, "Manual", forward_origin=origin)
         assert [method for method, _ in STATE.calls[-3:]] == ['getChatMember', 'sendMessage', 'deleteMessage']
-        assert STATE.calls[-2][1]['text'] == '👤 Vía Ana\n\nManual\n—\nMi &amp; Canal'
+        assert STATE.calls[-2][1]['text'] == 'Manual\n\n👤 Vía Ana\n—\nMi &amp; Canal'
         assert STATE.calls[-1][1]['message_id'] == 99
         await channel_post(CHANNEL, 'a' * 4096, forward_origin=origin)
         assert STATE.calls[-1][0] == 'getChatMember'

@@ -764,7 +764,7 @@ class Handlers:
                 decorated = with_attribution(payload, attr, signatures)
                 body = decorated['text_html'] if post.text is not None else decorated['items'][0]['caption_html']
                 # Nunca borrar un reenvío si no cabe la atribución o la firma.
-                if (attr and not body.startswith(attr)) or not signatures.has_footer(body):
+                if (attr and attr not in body) or not signatures.has_footer(body):
                     return
                 await send_payload(context.bot, post.chat_id, decorated)
                 try:

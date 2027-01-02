@@ -159,14 +159,15 @@ canal destino; `/publicar_ya` sigue siendo solo para `ADMIN_IDS`.
 Al reenviar **al chat privado del bot**, el contenido se publica sin la cabecera de Telegram.
 Por ejemplo, con una firma configurada:
 
-> 👤 Vía Juma Freeride
->
 > Texto original de la publicación.
+>
+> 👤 Vía Juma Freeride
 >
 > 📢 Sigue nuestro canal
 
-La primera línea lleva solo el nombre del canal o de la persona, nunca un enlace. Los enlaces
-que ya vengan en el texto original se conservan. Los mensajes propios no llevan esa línea.
+La línea «Vía…» va al final del contenido, justo antes de la firma, y lleva solo el nombre del
+canal o de la persona, nunca un enlace. Los enlaces que ya vengan en el texto original se
+conservan. Los mensajes propios no llevan esa línea.
 `/origen texto` activa la atribución y `/origen off` la oculta. Los modos antiguos `auto`
 y `reenvio` pasan a `texto` automáticamente. No hace falta vaciar la cola.
 

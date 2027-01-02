@@ -820,11 +820,11 @@ def test_atribucion_nunca_enlaza_al_origen():
 def test_atribucion_se_mete_en_texto_y_pie():
     txt = {"kind": "text", "text_html": "hola"}
     nuevo = with_attribution(txt, "👤 Vía X")
-    assert nuevo["text_html"] == "👤 Vía X\n\nhola"
+    assert nuevo["text_html"] == "hola\n\n👤 Vía X"
     assert txt["text_html"] == "hola", "no debe mutar el original"
 
     media = {"kind": "media", "items": [{"media_type": "photo", "file_id": "f", "caption_html": "pie"}]}
-    assert with_attribution(media, "👤 Vía X")["items"][0]["caption_html"] == "👤 Vía X\n\npie"
+    assert with_attribution(media, "👤 Vía X")["items"][0]["caption_html"] == "pie\n\n👤 Vía X"
 
     album = {
         "kind": "album",
@@ -836,6 +836,20 @@ def test_atribucion_se_mete_en_texto_y_pie():
     nuevo = with_attribution(album, "👤 Vía X")
     assert nuevo["items"][0]["caption_html"] == "👤 Vía X"
     assert nuevo["items"][1]["caption_html"] == ""
+
+
+def test_atribucion_va_antes_de_una_firma_existente():
+    from espaciador.signatures import Signatures
+
+    firmas = Signatures(("Canal",), "\n—\n")
+    payload = {"kind": "text", "text_html": "Post\n—\nCanal"}
+    nuevo = with_attribution(payload, "👤 Vía X", firmas)
+    assert nuevo["text_html"] == "Post\n\n👤 Vía X\n—\nCanal"
+    assert nuevo["text_html"].count("Canal") == 1
+
+    # Sin firma previa, la atribución también queda antes de la que se añade.
+    nuevo = with_attribution({"kind": "text", "text_html": "Post"}, "👤 Vía X", firmas)
+    assert nuevo["text_html"] == "Post\n\n👤 Vía X\n—\nCanal"
 
 
 def test_atribucion_no_rompe_limites():
@@ -861,7 +875,7 @@ def test_modo_reenvio_antiguo_publica_como_texto():
     }
     asyncio.run(publish_payload(bot, "@canal", payload, "reenvio"))
     assert [c[0] for c in bot.calls] == ["send_message"]
-    assert bot.calls[0][1]["text"] == "👤 Vía C\n\nhola"
+    assert bot.calls[0][1]["text"] == "hola\n\n👤 Vía C"
 
 
 def test_modo_texto_publica_con_linea_de_origen():
